@@ -15,7 +15,15 @@ class Settings(BaseSettings):
     debug: bool = False
     secret_key: str
     algorithm: str = "HS256"
-    access_token_expire_minutes: int = 60 * 24  # 24시간
+    access_token_expire_minutes: int = 15
+    refresh_token_expire_days: int = 14
+    auth_cookie_secure: bool = False
+    allow_in_memory_sessions: bool = False
+    seed_demo_accounts: bool = False
+    seed_admin_email: str | None = None
+    seed_admin_password: str | None = None
+    seed_student_email: str | None = None
+    seed_student_password: str | None = None
 
     database_url: str
     redis_url: str = "redis://localhost:6379/0"

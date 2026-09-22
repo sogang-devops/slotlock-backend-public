@@ -1,12 +1,11 @@
 """개발용 계정과 초기 공간 데이터를 생성한다."""
-
-import os as _seed_env
 from datetime import time
 import logging
 
 from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
+from app.config import get_settings
 from app.models.app_settings import APP_SETTINGS_ROW_ID, AppSettings
 from app.models.space import Space, SpaceOperatingHours, SpaceStatus, SpaceType
 from app.models.user import User
@@ -81,32 +80,30 @@ def seed_spaces(db: Session) -> None:
     db.commit()
     logger.info("초기 예약 공간 %d개를 생성했습니다.", len(spaces))
 
-def seed_if_empty(db: Session) -> None:
-    admin_email = "admin"
-    if not db.query(User).filter(User.email == admin_email).first():
+def seed_demo_accounts(db: Session) -> None:
+    settings = get_settings()
+    accounts = (
+        (settings.seed_admin_email, settings.seed_admin_password, "SlotLock Admin", True),
+        (settings.seed_student_email, settings.seed_student_password, "Demo Student", False),
+    )
+    for email, password, full_name, is_admin in accounts:
+        if not email or not password or db.query(User).filter(User.email == email.lower()).first():
+            continue
         db.add(
             User(
-                email=admin_email,
-                hashed_password=hash_password(_seed_env.environ["SEED_ADMIN_PASSWORD"]),
-                full_name="SlotLock Admin",
-                is_admin=True,
+                email=email.lower(),
+                hashed_password=hash_password(password),
+                full_name=full_name,
+                is_admin=is_admin,
             )
         )
         db.commit()
-        logger.info("기본 관리자 계정을 생성했습니다: %s", admin_email)
+        logger.info("개발용 계정을 생성했습니다: %s", email)
 
-    demo_email = "student@example.org"
-    if not db.query(User).filter(User.email == demo_email).first():
-        db.add(
-            User(
-                email=demo_email,
-                hashed_password=hash_password(_seed_env.environ["SEED_STUDENT_PASSWORD"]),
-                full_name="Demo Student",
-                is_admin=False,
-            )
-        )
-        db.commit()
-        logger.info("데모 학생 계정을 생성했습니다: %s", demo_email)
+
+def seed_if_empty(db: Session) -> None:
+    if get_settings().seed_demo_accounts:
+        seed_demo_accounts(db)
 
     if db.query(AppSettings).count() == 0:
         db.add(

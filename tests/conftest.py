@@ -18,6 +18,7 @@ load_dotenv()
 # 설정 캐시가 생성되기 전에 테스트 DB를 적용한다.
 os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
 os.environ["REDIS_ENABLED"] = "false"
+os.environ["ALLOW_IN_MEMORY_SESSIONS"] = "true"
 os.environ["SECRET_KEY"] = _slotlock_secrets.token_urlsafe(48)
 
 from app.config import get_settings
@@ -97,7 +98,13 @@ def client(db):
     u1 = User(email="u1@example.org", hashed_password=hash_password(_slotlock_os.environ["SLOTLOCK_TEST_STUDENT_PASSWORD"]), full_name="User One")
     u2 = User(email="u2@example.org", hashed_password=hash_password(_slotlock_os.environ["SLOTLOCK_TEST_STUDENT_PASSWORD"]), full_name="User Two")
     u3 = User(email="u3@example.org", hashed_password=hash_password(_slotlock_os.environ["SLOTLOCK_TEST_STUDENT_PASSWORD"]), full_name="User Three")
-    session.add_all([space, u1, u2, u3])
+    admin = User(
+        email="admin@example.org",
+        hashed_password=hash_password(_slotlock_os.environ["SLOTLOCK_TEST_ADMIN_PASSWORD"]),
+        full_name="Test Admin",
+        is_admin=True,
+    )
+    session.add_all([space, u1, u2, u3, admin])
     session.commit()
     space_id = space.id
     session.close()
@@ -119,10 +126,12 @@ def client(db):
 
 
 def auth_header(client: TestClient, email: str, password: str = _slotlock_os.environ["SLOTLOCK_TEST_STUDENT_PASSWORD"]) -> dict:
+    if email == "admin":
+        email = "admin@example.org"
+        password = _slotlock_os.environ["SLOTLOCK_TEST_ADMIN_PASSWORD"]
     r = client.post(
         "/api/auth/login",
-        data={"username": email, "password": password},
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        json={"login_id": email, "password": password},
     )
     assert r.status_code == 200, r.text
     return {"Authorization": f"Bearer {r.json()['access_token']}"}

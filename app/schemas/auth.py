@@ -7,6 +7,11 @@ class RegisterRequest(BaseModel):
     full_name: str = Field(min_length=1, max_length=120)
 
 
+class LoginRequest(BaseModel):
+    login_id: str = Field(min_length=1, max_length=255, examples=["student"])
+    password: str = Field(min_length=1, max_length=128)
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
