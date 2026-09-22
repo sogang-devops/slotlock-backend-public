@@ -1,4 +1,4 @@
-"""Reservation business logic: create, cancel, check-in, daily limit."""
+"""예약 생성·취소·입실·퇴실 비즈니스 로직."""
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.reservation import Reservation, ReservationStatus
-from app.models.space import Space
+from app.models.space import Space, SpaceStatus
 from app.models.user import User
 from app.services.cache import cache_delete_pattern
 from app.services.settings import get_app_settings
@@ -22,36 +22,58 @@ def _ensure_aware(dt: datetime) -> datetime:
     return dt.astimezone(KST)
 
 
-def _hours(start: datetime, end: datetime) -> float:
-    return (end - start).total_seconds() / 3600.0
+def _ensure_slot_aligned(start_at: datetime, end_at: datetime, slot_minutes: int) -> None:
+    values = (start_at, end_at)
+    if any(
+        value.minute % slot_minutes != 0 or value.second != 0 or value.microsecond != 0
+        for value in values
+    ):
+        raise HTTPException(status_code=400, detail=f"예약 시각은 {slot_minutes}분 단위여야 합니다.")
 
 
-def _ensure_within_operating_hours(space: Space, start_at: datetime, end_at: datetime) -> None:
-    open_dt = start_at.replace(
-        hour=space.open_time.hour, minute=space.open_time.minute, second=0, microsecond=0
-    )
-    close_dt = start_at.replace(
-        hour=space.close_time.hour, minute=space.close_time.minute, second=0, microsecond=0
-    )
-    if start_at < open_dt or end_at > close_dt:
-        raise HTTPException(status_code=400, detail="Outside space operating hours")
-
-
-def _daily_used_hours(db: Session, user_id: int, day_local: datetime) -> float:
+def _daily_used_minutes(db: Session, user_id: int, day_local: datetime) -> int:
     day_start = day_local.replace(hour=0, minute=0, second=0, microsecond=0)
     day_end = day_start + timedelta(days=1)
     rows = (
         db.query(Reservation)
         .filter(
             Reservation.user_id == user_id,
-            Reservation.status.in_(ReservationStatus.COUNTS_TOWARD_DAILY_LIMIT),
+            Reservation.status.in_(ReservationStatus.ACTIVE),
             Reservation.is_admin_block.is_(False),
             Reservation.start_at >= day_start,
             Reservation.start_at < day_end,
         )
         .all()
     )
-    return sum(_hours(r.start_at, r.end_at) for r in rows)
+    return sum(int((row.end_at - row.start_at).total_seconds() // 60) for row in rows)
+
+
+def _ensure_within_operating_hours(db: Session, space: Space, start_at: datetime, end_at: datetime) -> None:
+    if start_at.date() != end_at.date():
+        raise HTTPException(status_code=400, detail="Reservation must start and end on the same day")
+
+    day_of_week = (start_at.weekday() + 1) % 7
+    operating_hour = next(
+        (item for item in space.operating_hours if item.day_of_week == day_of_week),
+        None,
+    )
+    if operating_hour is None:
+        raise HTTPException(status_code=400, detail="Space is closed on this day")
+
+    open_dt = start_at.replace(
+        hour=operating_hour.opened_at.hour,
+        minute=operating_hour.opened_at.minute,
+        second=0,
+        microsecond=0,
+    )
+    close_dt = start_at.replace(
+        hour=operating_hour.closed_at.hour,
+        minute=operating_hour.closed_at.minute,
+        second=0,
+        microsecond=0,
+    )
+    if start_at < open_dt or end_at > close_dt:
+        raise HTTPException(status_code=400, detail="Outside space operating hours")
 
 
 def create_reservation(
@@ -63,22 +85,16 @@ def create_reservation(
     party_size: int = 1,
     note: str | None = None,
 ) -> Reservation:
-    settings = get_app_settings(db)
     start_at = _ensure_aware(start_at)
     end_at = _ensure_aware(end_at)
 
     if end_at <= start_at:
         raise HTTPException(status_code=400, detail="end_at must be after start_at")
-
-    duration_h = _hours(start_at, end_at)
-    if duration_h <= 0 or duration_h > settings.daily_limit_hours:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Reservation duration must be between 0 and {settings.daily_limit_hours} hours",
-        )
+    settings = get_app_settings(db)
+    _ensure_slot_aligned(start_at, end_at, settings.slot_minutes)
 
     space = db.get(Space, space_id)
-    if not space or not space.is_active:
+    if not space or space.status != SpaceStatus.ACTIVE:
         raise HTTPException(status_code=404, detail="Space not found")
 
     if party_size < 1 or party_size > space.capacity:
@@ -87,20 +103,17 @@ def create_reservation(
             detail=f"party_size must be between 1 and this space's capacity ({space.capacity})",
         )
 
-    _ensure_within_operating_hours(space, start_at, end_at)
+    _ensure_within_operating_hours(db, space, start_at, end_at)
 
-    # Serialize this user's daily-limit check + insert: without this, two concurrent
-    # bookings for different (non-overlapping) times could each read the same "used
-    # hours so far" before either commits, and both pass the limit check even though
-    # combined they exceed it. Held until this transaction commits or rolls back.
-    db.execute(text("SELECT pg_advisory_xact_lock(:uid)"), {"uid": user.id})
+    if settings.daily_reservation_limit_minutes is not None:
+        duration_minutes = int((end_at - start_at).total_seconds() // 60)
+        if duration_minutes > settings.daily_reservation_limit_minutes:
+            raise HTTPException(status_code=400, detail="일일 예약 한도를 초과했습니다.")
 
-    used = _daily_used_hours(db, user.id, start_at)
-    if used + duration_h > settings.daily_limit_hours + 1e-9:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Daily limit of {settings.daily_limit_hours}h exceeded (used {used:.1f}h)",
-        )
+        db.execute(text("SELECT pg_advisory_xact_lock(:user_id)"), {"user_id": user.id})
+        used_minutes = _daily_used_minutes(db, user.id, start_at)
+        if used_minutes + duration_minutes > settings.daily_reservation_limit_minutes:
+            raise HTTPException(status_code=400, detail="일일 예약 한도를 초과했습니다.")
 
     reservation = Reservation(
         user_id=user.id,
@@ -118,7 +131,7 @@ def create_reservation(
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Time slot already reserved (overlap excluded by DB constraint)",
+            detail="활성 예약 시간이 기존 예약 또는 사용자의 다른 예약과 겹칩니다",
         ) from None
 
     db.refresh(reservation)
@@ -137,20 +150,20 @@ def create_admin_block(
 ) -> Reservation:
     """Block off a time range on a space (e.g. a school class) instead of a real booking.
 
-    Unlike create_reservation, this skips the per-user daily-hour limit and party size —
-    neither makes sense for an admin closing off the room to everyone else.
+    일반 예약과 달리 이용 인원을 적용하지 않고 공간의 특정 시간을 차단한다.
     """
     start_at = _ensure_aware(start_at)
     end_at = _ensure_aware(end_at)
 
     if end_at <= start_at:
         raise HTTPException(status_code=400, detail="end_at must be after start_at")
+    _ensure_slot_aligned(start_at, end_at, get_app_settings(db).slot_minutes)
 
     space = db.get(Space, space_id)
-    if not space or not space.is_active:
+    if not space or space.status != SpaceStatus.ACTIVE:
         raise HTTPException(status_code=404, detail="Space not found")
 
-    _ensure_within_operating_hours(space, start_at, end_at)
+    _ensure_within_operating_hours(db, space, start_at, end_at)
 
     block = Reservation(
         user_id=admin.id,

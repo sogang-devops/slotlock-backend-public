@@ -1,4 +1,4 @@
-"""Seed demo spaces and optional admin user."""
+"""개발용 계정과 초기 공간 데이터를 생성한다."""
 
 import os as _seed_env
 from datetime import time
@@ -8,54 +8,80 @@ from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
 from app.models.app_settings import APP_SETTINGS_ROW_ID, AppSettings
-from app.models.space import Space
+from app.models.space import Space, SpaceOperatingHours, SpaceStatus, SpaceType
 from app.models.user import User
 
 logger = logging.getLogger("slotlock.seed")
 
-SPACES = [
-    {
-        "name": "곤자가 플라자 스터디룸 A",
-        "description": "조용한 스터디 공간 – 4인, 화이트보드",
-        "capacity": 4,
-        "location": "곤자가 플라자 4F",
-        "open_time": time(9, 0),
-        "close_time": time(22, 0),
-    },
-    {
-        "name": "로욜라 도서관 그룹룸 3",
-        "description": "그룹 토론용 – 프로젝터 가능",
-        "capacity": 6,
-        "location": "로욜라 도서관 3F",
-        "open_time": time(9, 0),
-        "close_time": time(22, 0),
-    },
-    {
-        "name": "다산관 세미나실 B",
-        "description": "소규모 세미나·발표 연습",
-        "capacity": 8,
-        "location": "다산관 2F",
-        "open_time": time(8, 0),
-        "close_time": time(23, 0),
-    },
-    {
-        "name": "엠마오관 회의실 1",
-        "description": "팀 미팅·짧은 스탠드업",
-        "capacity": 8,
-        "location": "엠마오관 1F",
-        "open_time": time(10, 0),
-        "close_time": time(20, 0),
-    },
-]
+OPERATING_DAYS = range(7)
+OPENED_AT = time(6, 0)
+CLOSED_AT = time(23, 0)
+STUDY_ROOM_DESCRIPTION = "수용 인원은 임시값이며, 실제 운영 기준 확정 후 수정 예정"
 
+STUDY_ROOM_LOCATIONS = (
+    ("로욜라", "만레사존"),
+    ("로욜라", "인벤툼"),
+)
+
+READING_ROOMS = (
+    ("로욜라", "인벤툼 I", 113),
+    ("로욜라", "인벤툼 II", 102),
+    ("K관", "열람실", 311),
+    ("PA관", "열람실", 101),
+    ("J관", "일반열람실", 207),
+    ("J관", "노트북전용실", 92),
+    ("MA관", "열람실", 174),
+)
+
+
+def create_operating_hours() -> list[SpaceOperatingHours]:
+    """모든 요일의 기본 운영시간을 만든다."""
+    return [
+        SpaceOperatingHours(day_of_week=day, opened_at=OPENED_AT, closed_at=CLOSED_AT)
+        for day in OPERATING_DAYS
+    ]
+
+
+def seed_spaces(db: Session) -> None:
+    """초기 스터디룸과 개별 좌석 예약 공간을 한 번만 생성한다."""
+    if db.query(Space.id).first():
+        return
+
+    spaces: list[Space] = []
+    for building_name, location_detail in STUDY_ROOM_LOCATIONS:
+        for room_number in range(1, 5):
+            spaces.append(
+                Space(
+                    building_name=building_name,
+                    location_detail=location_detail,
+                    space_label=f"스터디룸 {room_number}",
+                    space_type=SpaceType.STUDY_ROOM,
+                    description=STUDY_ROOM_DESCRIPTION,
+                    capacity=10,
+                    status=SpaceStatus.ACTIVE,
+                    operating_hours=create_operating_hours(),
+                )
+            )
+
+    for building_name, location_detail, seat_count in READING_ROOMS:
+        for seat_number in range(1, seat_count + 1):
+            spaces.append(
+                Space(
+                    building_name=building_name,
+                    location_detail=location_detail,
+                    space_label=f"좌석 {seat_number:03d}",
+                    space_type=SpaceType.SEAT,
+                    capacity=1,
+                    status=SpaceStatus.ACTIVE,
+                    operating_hours=create_operating_hours(),
+                )
+            )
+
+    db.add_all(spaces)
+    db.commit()
+    logger.info("초기 예약 공간 %d개를 생성했습니다.", len(spaces))
 
 def seed_if_empty(db: Session) -> None:
-    if db.query(Space).count() == 0:
-        for s in SPACES:
-            db.add(Space(**s))
-        db.commit()
-        logger.info("Seeded %d spaces", len(SPACES))
-
     admin_email = "admin"
     if not db.query(User).filter(User.email == admin_email).first():
         db.add(
@@ -67,7 +93,7 @@ def seed_if_empty(db: Session) -> None:
             )
         )
         db.commit()
-        logger.info("Seeded admin user %s / admin", admin_email)
+        logger.info("기본 관리자 계정을 생성했습니다: %s", admin_email)
 
     demo_email = "student@example.org"
     if not db.query(User).filter(User.email == demo_email).first():
@@ -80,29 +106,26 @@ def seed_if_empty(db: Session) -> None:
             )
         )
         db.commit()
-        logger.info("Seeded demo student %s / student123", demo_email)
+        logger.info("데모 학생 계정을 생성했습니다: %s", demo_email)
 
     if db.query(AppSettings).count() == 0:
         db.add(
             AppSettings(
                 id=APP_SETTINGS_ROW_ID,
-                daily_limit_hours=2.0,
+                daily_reservation_limit_minutes=None,
                 slot_minutes=30,
                 checkin_grace_minutes=15,
             )
         )
         db.commit()
-        logger.info("Seeded default app settings (2h/day, 30min slots, 15min grace)")
+        logger.info("기본 관리자 설정을 생성했습니다.")
+
+    seed_spaces(db)
 
 
 if __name__ == "__main__":
-    from app.database import SessionLocal, engine
-    from app.database import Base
-    from sqlalchemy import text
+    from app.database import SessionLocal
 
-    with engine.begin() as conn:
-        conn.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
-        Base.metadata.create_all(bind=conn)
     session = SessionLocal()
     try:
         seed_if_empty(session)

@@ -57,12 +57,11 @@ def test_concurrent_bookings_one_winner(client):
     assert n == 1
 
 
-def test_concurrent_bookings_respect_daily_limit(client):
-    """Two different (non-overlapping) times racing past the exclusion constraint
-    must still not both succeed if, combined, they'd exceed the daily hour limit."""
+def test_concurrent_non_overlapping_bookings_have_no_daily_limit(client):
+    """시간이 겹치지 않으면 사용자별 일일 이용 시간과 관계없이 둘 다 예약한다."""
     h1 = auth_header(client, "u1@example.org")
     a0, a1 = _tomorrow_at(9, 0), _tomorrow_at(10, 30)  # 1.5h
-    b0, b1 = _tomorrow_at(11, 0), _tomorrow_at(12, 30)  # 1.5h; combined 3h > 2h daily limit
+    b0, b1 = _tomorrow_at(11, 0), _tomorrow_at(12, 30)
 
     def book(start, end):
         return client.post(
@@ -77,7 +76,7 @@ def test_concurrent_bookings_respect_daily_limit(client):
         r1, r2 = f1.result(), f2.result()
 
     codes = sorted([r1.status_code, r2.status_code])
-    assert codes == [201, 400], [(r1.status_code, r1.text), (r2.status_code, r2.text)]
+    assert codes == [201, 201], [(r1.status_code, r1.text), (r2.status_code, r2.text)]
 
 
 def test_concurrent_cancel_is_serialized(client):

@@ -1,4 +1,4 @@
-"""Slot grid generation for a space on a given date."""
+"""공간의 날짜별 예약 가능 슬롯 생성 로직."""
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -23,15 +23,22 @@ def _as_kst(dt: datetime) -> datetime:
 
 
 def generate_slots(db: Session, space: Space, day: date) -> list[dict]:
-    settings = get_app_settings(db)
     cache_key = f"slots:{space.id}:{day.isoformat()}"
     cached = cache_get(cache_key)
     if cached is not None:
         return cached
 
-    step = timedelta(minutes=settings.slot_minutes)
-    start = _combine(day, space.open_time)
-    end = _combine(day, space.close_time)
+    day_of_week = (day.weekday() + 1) % 7
+    operating_hour = next(
+        (item for item in space.operating_hours if item.day_of_week == day_of_week),
+        None,
+    )
+    if operating_hour is None:
+        return []
+
+    step = timedelta(minutes=get_app_settings(db).slot_minutes)
+    start = _combine(day, operating_hour.opened_at)
+    end = _combine(day, operating_hour.closed_at)
     if end <= start:
         return []
 

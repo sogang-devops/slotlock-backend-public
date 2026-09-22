@@ -23,7 +23,11 @@ def to_reservation_out(r) -> ReservationOut:
         note=r.note,
         checked_in_at=r.checked_in_at,
         created_at=r.created_at,
-        space_name=r.space.name if getattr(r, "space", None) else None,
+        space_name=(
+            f"{r.space.building_name} {r.space.location_detail} {r.space.space_label}"
+            if getattr(r, "space", None)
+            else None
+        ),
         user_name=r.user.full_name if getattr(r, "user", None) else None,
     )
 

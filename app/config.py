@@ -1,23 +1,27 @@
-"""Application settings loaded from environment."""
+"""환경 변수에서 애플리케이션 설정을 불러온다."""
 from functools import lru_cache
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=Path(__file__).resolve().parents[2] / ".env",
+        extra="ignore",
+    )
 
     app_name: str = "SlotLock"
     debug: bool = False
     secret_key: str
     algorithm: str = "HS256"
-    access_token_expire_minutes: int = 60 * 24  # 24h
+    access_token_expire_minutes: int = 60 * 24  # 24시간
 
     database_url: str
     redis_url: str = "redis://localhost:6379/0"
     redis_enabled: bool = True
 
-    # Business rules
-    daily_limit_hours: float = 2.0
+    # 운영 규칙
     slot_minutes: int = 30
     checkin_grace_minutes: int = 15
 

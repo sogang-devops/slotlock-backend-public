@@ -2,31 +2,84 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.deps import get_admin_user, get_current_user
 from app.database import get_db
-from app.models.space import Space
+from app.models.space import Space, SpaceOperatingHours, SpaceStatus
 from app.models.user import User
 from app.schemas.reservation import SlotOut, SlotsResponse
-from app.schemas.space import SpaceCreate, SpaceOut
+from app.schemas.space import SpaceCreate, SpaceListOut, SpaceOperatingHoursOut, SpaceOut
 from app.services.slots import generate_slots
 
 router = APIRouter(prefix="/spaces", tags=["spaces"])
 KST = ZoneInfo("Asia/Seoul")
 
 
-@router.get("", response_model=list[SpaceOut])
+def to_space_out(space: Space) -> SpaceOut:
+    """기존 화면 호환용 표시값과 새 구조화 공간 정보를 함께 반환한다."""
+    operating_hours = sorted(space.operating_hours, key=lambda item: item.day_of_week)
+    return SpaceOut(
+        id=space.id,
+        building_name=space.building_name,
+        location_detail=space.location_detail,
+        space_label=space.space_label,
+        space_type=space.space_type,
+        description=space.description,
+        capacity=space.capacity,
+        status=space.status,
+        operating_hours=[SpaceOperatingHoursOut.model_validate(item) for item in operating_hours],
+        name=f"{space.building_name} {space.location_detail} {space.space_label}",
+        location=f"{space.building_name} {space.location_detail}",
+        open_time=min(item.opened_at for item in operating_hours),
+        close_time=max(item.closed_at for item in operating_hours),
+        is_active=space.status == SpaceStatus.ACTIVE,
+    )
+
+
+def to_space_list_out(space: Space) -> SpaceListOut:
+    """공간 목록 화면에 필요한 요약 정보만 반환한다."""
+    operating_hours = sorted(space.operating_hours, key=lambda item: item.day_of_week)
+    return SpaceListOut(
+        id=space.id,
+        building_name=space.building_name,
+        location_detail=space.location_detail,
+        space_label=space.space_label,
+        space_type=space.space_type,
+        description=space.description,
+        capacity=space.capacity,
+        status=space.status,
+        name=f"{space.building_name} {space.location_detail} {space.space_label}",
+        location=f"{space.building_name} {space.location_detail}",
+        open_time=min(item.opened_at for item in operating_hours),
+        close_time=max(item.closed_at for item in operating_hours),
+        is_active=space.status == SpaceStatus.ACTIVE,
+    )
+
+
+@router.get("", response_model=list[SpaceListOut])
 def list_spaces(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    return db.query(Space).filter(Space.is_active.is_(True)).order_by(Space.name).all()
+    spaces = (
+        db.query(Space)
+        .options(selectinload(Space.operating_hours))
+        .filter(Space.status == SpaceStatus.ACTIVE)
+        .order_by(Space.building_name, Space.location_detail, Space.space_label)
+        .all()
+    )
+    return [to_space_list_out(space) for space in spaces]
 
 
 @router.get("/{space_id}", response_model=SpaceOut)
 def get_space(space_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    space = db.get(Space, space_id)
-    if not space or not space.is_active:
+    space = (
+        db.query(Space)
+        .options(selectinload(Space.operating_hours))
+        .filter(Space.id == space_id, Space.status == SpaceStatus.ACTIVE)
+        .first()
+    )
+    if not space:
         raise HTTPException(status_code=404, detail="Space not found")
-    return space
+    return to_space_out(space)
 
 
 @router.get("/{space_id}/slots", response_model=SlotsResponse)
@@ -36,8 +89,13 @@ def get_slots(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
-    space = db.get(Space, space_id)
-    if not space or not space.is_active:
+    space = (
+        db.query(Space)
+        .options(selectinload(Space.operating_hours))
+        .filter(Space.id == space_id, Space.status == SpaceStatus.ACTIVE)
+        .first()
+    )
+    if not space:
         raise HTTPException(status_code=404, detail="Space not found")
     raw = generate_slots(db, space, day)
     slots = [
@@ -57,10 +115,36 @@ def create_space(
     db: Session = Depends(get_db),
     _: User = Depends(get_admin_user),
 ):
-    if db.query(Space).filter(Space.name == body.name).first():
-        raise HTTPException(status_code=400, detail="Space name exists")
-    space = Space(**body.model_dump())
+    existing = (
+        db.query(Space)
+        .filter(
+            Space.building_name == body.building_name,
+            Space.location_detail == body.location_detail,
+            Space.space_label == body.space_label,
+        )
+        .first()
+    )
+    if existing:
+        raise HTTPException(status_code=400, detail="같은 위치와 이름의 공간이 이미 존재합니다")
+
+    space = Space(
+        building_name=body.building_name,
+        location_detail=body.location_detail,
+        space_label=body.space_label,
+        space_type=body.space_type,
+        description=body.description,
+        capacity=body.capacity,
+        status=SpaceStatus.ACTIVE,
+        operating_hours=[
+            SpaceOperatingHours(
+                day_of_week=item.day_of_week,
+                opened_at=item.opened_at,
+                closed_at=item.closed_at,
+            )
+            for item in body.operating_hours
+        ],
+    )
     db.add(space)
     db.commit()
     db.refresh(space)
-    return space
+    return to_space_out(space)

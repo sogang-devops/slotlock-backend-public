@@ -129,7 +129,11 @@ def test_admin_block_not_auto_marked_no_show(client):
     # Simulate the block's start time already being well in the past.
     s = TestingSessionLocal()
     row = s.get(Reservation, block_id)
-    row.start_at = datetime.now(KST) - timedelta(hours=1)
+    row.start_at = (datetime.now(KST) - timedelta(hours=1)).replace(
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
     s.commit()
     s.close()
 

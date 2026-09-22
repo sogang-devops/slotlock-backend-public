@@ -87,7 +87,7 @@ def test_admin_reservations_list_shows_name_and_party_size(client):
     row = next(r for r in rows if r["id"] == booked.json()["id"])
     assert row["party_size"] == 3
     assert row["user_name"] == "User One"
-    assert row["space_name"] == "Test Room"
+    assert row["space_name"] == "테스트관 1층 테스트룸"
 
 
 def test_admin_can_cancel_any_users_reservation(client):

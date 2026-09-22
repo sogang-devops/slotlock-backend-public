@@ -4,11 +4,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
-
 from app.api import admin, auth, reservations, spaces
 from app.config import get_settings
-from app.database import Base, SessionLocal, engine
+from app.database import SessionLocal
 from app.scripts.seed import seed_if_empty
 
 logging.basicConfig(level=logging.INFO)
@@ -18,10 +16,6 @@ logger = logging.getLogger("slotlock")
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     settings = get_settings()
-    # Ensure btree_gist for exclusion constraint
-    with engine.begin() as conn:
-        conn.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
-        Base.metadata.create_all(bind=conn)
     db = SessionLocal()
     try:
         seed_if_empty(db)
@@ -52,7 +46,7 @@ def create_app() -> FastAPI:
     app.include_router(reservations.router, prefix="/api")
     app.include_router(admin.router, prefix="/api")
 
-    @app.get("/health")
+    @app.get("/health", include_in_schema=False)
     def health():
         return {"status": "ok", "service": "slotlock"}
 

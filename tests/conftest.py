@@ -8,11 +8,14 @@ _slotlock_os.environ.setdefault("SLOTLOCK_TEST_STUDENT_PASSWORD", _slotlock_secr
 import os
 
 import pytest
+from dotenv import load_dotenv
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
-# Force test DB before app imports settings cache
+load_dotenv()
+
+# 설정 캐시가 생성되기 전에 테스트 DB를 적용한다.
 os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
 os.environ["REDIS_ENABLED"] = "false"
 os.environ["SECRET_KEY"] = _slotlock_secrets.token_urlsafe(48)
@@ -23,8 +26,9 @@ get_settings.cache_clear()
 
 from app.database import Base, get_db
 from app.main import create_app
-from app.models import AppSettings, Reservation, Space, User  # noqa: F401
+from app.models import AppSettings, Reservation, Space, SpaceOperatingHours, User  # noqa: F401
 from app.core.security import hash_password
+from app.models.space import SpaceStatus, SpaceType
 from datetime import time
 
 
@@ -74,13 +78,22 @@ def client(db):
     # Seed space + users outside request
     session = TestingSessionLocal()
     space = Space(
-        name="Test Room",
+        building_name="테스트관",
+        location_detail="1층",
+        space_label="테스트룸",
+        space_type=SpaceType.STUDY_ROOM,
         description="pytest",
         capacity=4,
-        location="Lab",
-        open_time=time(9, 0),
-        close_time=time(22, 0),
+        status=SpaceStatus.ACTIVE,
     )
+    space.operating_hours = [
+        SpaceOperatingHours(
+            day_of_week=day_of_week,
+            opened_at=time(9, 0),
+            closed_at=time(22, 0),
+        )
+        for day_of_week in range(7)
+    ]
     u1 = User(email="u1@example.org", hashed_password=hash_password(_slotlock_os.environ["SLOTLOCK_TEST_STUDENT_PASSWORD"]), full_name="User One")
     u2 = User(email="u2@example.org", hashed_password=hash_password(_slotlock_os.environ["SLOTLOCK_TEST_STUDENT_PASSWORD"]), full_name="User Two")
     u3 = User(email="u3@example.org", hashed_password=hash_password(_slotlock_os.environ["SLOTLOCK_TEST_STUDENT_PASSWORD"]), full_name="User Three")

@@ -45,6 +45,13 @@ class Reservation(Base):
     __tablename__ = "reservations"
     __table_args__ = (
         CheckConstraint("end_at > start_at", name="ck_reservation_positive_duration"),
+        CheckConstraint(
+            "EXTRACT(MINUTE FROM start_at)::integer % 30 = 0 "
+            "AND EXTRACT(MINUTE FROM end_at)::integer % 30 = 0 "
+            "AND EXTRACT(SECOND FROM start_at) = 0 "
+            "AND EXTRACT(SECOND FROM end_at) = 0",
+            name="ck_reservation_half_hour_alignment",
+        ),
         CheckConstraint("party_size > 0", name="ck_reservation_positive_party_size"),
         ExcludeConstraint(
             ("space_id", "="),
@@ -52,6 +59,13 @@ class Reservation(Base):
             using="gist",
             where=text("status IN ('confirmed', 'checked_in')"),
             name="excl_no_overlap_active",
+        ),
+        ExcludeConstraint(
+            ("user_id", "="),
+            (text("tstzrange(start_at, end_at, '[)')"), "&&"),
+            using="gist",
+            where=text("status IN ('confirmed', 'checked_in') AND is_admin_block = false"),
+            name="excl_no_overlap_active_for_user",
         ),
         Index("ix_reservations_user_start", "user_id", "start_at"),
         Index("ix_reservations_space_start", "space_id", "start_at"),

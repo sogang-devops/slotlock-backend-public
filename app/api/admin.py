@@ -69,7 +69,7 @@ def update_settings_route(
 ):
     row = update_app_settings(
         db,
-        daily_limit_hours=body.daily_limit_hours,
+        daily_reservation_limit_minutes=body.daily_reservation_limit_minutes,
         slot_minutes=body.slot_minutes,
         checkin_grace_minutes=body.checkin_grace_minutes,
     )

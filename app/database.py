@@ -1,4 +1,4 @@
-"""SQLAlchemy engine and session factory."""
+"""SQLAlchemy 엔진과 세션 팩토리를 구성한다."""
 from collections.abc import Generator
 
 from sqlalchemy import create_engine
@@ -34,7 +34,7 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def reset_engine(url: str | None = None):
-    """Rebuild engine/session (used by tests)."""
+    """테스트를 위해 엔진과 세션을 다시 생성한다."""
     global engine, SessionLocal
     from app.config import get_settings
 

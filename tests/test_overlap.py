@@ -46,6 +46,21 @@ def test_partial_overlap_returns_409(client):
     assert r2.status_code == 409
 
 
+def test_reservation_time_must_use_half_hour_intervals(client):
+    header = auth_header(client, "u1@example.org")
+    response = client.post(
+        "/api/reservations",
+        json={
+            "space_id": client.space_id,
+            "start_at": _tomorrow_at(10, 15).isoformat(),
+            "end_at": _tomorrow_at(11, 0).isoformat(),
+        },
+        headers=header,
+    )
+
+    assert response.status_code == 400
+
+
 def test_adjacent_half_open_allowed(client):
     """[10:00,11:00) and [11:00,12:00) must both succeed (half-open range)."""
     h1 = auth_header(client, "u1@example.org")
@@ -119,25 +134,30 @@ def test_check_out_requires_checked_in_status(client):
     assert out.status_code == 400
 
 
-def test_different_spaces_can_overlap(client):
-    from sqlalchemy.orm import Session
-    from app.database import SessionLocal
-    from app.models.space import Space
+def test_different_spaces_can_overlap_for_different_users(client):
+    from app.models.space import Space, SpaceOperatingHours, SpaceStatus, SpaceType
     from datetime import time
 
-    session = SessionLocal()
-    # Use same engine as tests – SessionLocal may point to main DB; insert via raw
     from tests.conftest import TestingSessionLocal
 
     s = TestingSessionLocal()
     other = Space(
-        name="Other Room",
+        building_name="테스트관",
+        location_detail="2층",
+        space_label="다른룸",
+        space_type=SpaceType.STUDY_ROOM,
         description="x",
         capacity=2,
-        location="Y",
-        open_time=time(9, 0),
-        close_time=time(22, 0),
+        status=SpaceStatus.ACTIVE,
     )
+    other.operating_hours = [
+        SpaceOperatingHours(
+            day_of_week=day_of_week,
+            opened_at=time(9, 0),
+            closed_at=time(22, 0),
+        )
+        for day_of_week in range(7)
+    ]
     s.add(other)
     s.commit()
     other_id = other.id
@@ -158,3 +178,49 @@ def test_different_spaces_can_overlap(client):
     )
     assert r1.status_code == 201
     assert r2.status_code == 201
+
+
+def test_same_user_cannot_overlap_across_different_spaces(client):
+    from datetime import time
+
+    from app.models.space import Space, SpaceOperatingHours, SpaceStatus, SpaceType
+    from tests.conftest import TestingSessionLocal
+
+    session = TestingSessionLocal()
+    other = Space(
+        building_name="테스트관",
+        location_detail="2층",
+        space_label="다른룸",
+        space_type=SpaceType.STUDY_ROOM,
+        description="x",
+        capacity=2,
+        status=SpaceStatus.ACTIVE,
+        operating_hours=[
+            SpaceOperatingHours(
+                day_of_week=day_of_week,
+                opened_at=time(9, 0),
+                closed_at=time(22, 0),
+            )
+            for day_of_week in range(7)
+        ],
+    )
+    session.add(other)
+    session.commit()
+    other_id = other.id
+    session.close()
+
+    header = auth_header(client, "u1@example.org")
+    start, end = _tomorrow_at(10, 0), _tomorrow_at(11, 0)
+    first = client.post(
+        "/api/reservations",
+        json={"space_id": client.space_id, "start_at": start.isoformat(), "end_at": end.isoformat()},
+        headers=header,
+    )
+    second = client.post(
+        "/api/reservations",
+        json={"space_id": other_id, "start_at": start.isoformat(), "end_at": end.isoformat()},
+        headers=header,
+    )
+
+    assert first.status_code == 201, first.text
+    assert second.status_code == 409, second.text
