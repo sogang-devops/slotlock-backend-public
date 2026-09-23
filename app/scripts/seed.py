@@ -15,8 +15,6 @@ logger = logging.getLogger("slotlock.seed")
 OPERATING_DAYS = range(7)
 OPENED_AT = time(6, 0)
 CLOSED_AT = time(23, 0)
-STUDY_ROOM_DESCRIPTION = "수용 인원은 임시값이며, 실제 운영 기준 확정 후 수정 예정"
-
 STUDY_ROOM_LOCATIONS = (
     ("로욜라", "만레사존"),
     ("로욜라", "인벤툼"),
@@ -55,7 +53,6 @@ def seed_spaces(db: Session) -> None:
                     location_detail=location_detail,
                     space_label=f"스터디룸 {room_number}",
                     space_type=SpaceType.STUDY_ROOM,
-                    description=STUDY_ROOM_DESCRIPTION,
                     capacity=10,
                     status=SpaceStatus.ACTIVE,
                     operating_hours=create_operating_hours(),
