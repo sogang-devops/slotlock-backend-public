@@ -96,6 +96,23 @@ def test_cancel_frees_slot(client):
     assert r2.status_code == 201, r2.text
 
 
+def test_cannot_cancel_other_users_reservation(client):
+    h1 = auth_header(client, "u1@example.org")
+    h2 = auth_header(client, "u2@example.org")
+    start, end = _tomorrow_at(14, 0), _tomorrow_at(15, 0)
+    body = {"space_id": client.space_id, "start_at": start.isoformat(), "end_at": end.isoformat()}
+    r1 = client.post("/api/reservations", json=body, headers=h1)
+    assert r1.status_code == 201, r1.text
+    rid = r1.json()["id"]
+
+    c = client.post(f"/api/reservations/{rid}/cancel", headers=h2)
+    assert c.status_code == 403, c.text
+
+    # The slot must still be held by u1's reservation.
+    r2 = client.post("/api/reservations", json=body, headers=h2)
+    assert r2.status_code == 409, r2.text
+
+
 def test_check_out_frees_remaining_time(client):
     """Checking out of a checked-in reservation early lets someone else book that time."""
     from app.models.reservation import Reservation, ReservationStatus

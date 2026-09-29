@@ -67,3 +67,38 @@ def test_daily_limit_setting_restricts_new_bookings(client):
         headers=h1,
     )
     assert long_reservation.status_code == 400, long_reservation.text
+
+
+def test_daily_limit_counts_all_bookings_on_the_same_day(client):
+    """Each booking fits the limit on its own, but together they exceed it."""
+    h_admin = auth_header(client, "admin", "admin")
+    h1 = auth_header(client, "u1@example.org")
+
+    r = client.put(
+        "/api/admin/settings",
+        json={"daily_reservation_limit_minutes": 60, "slot_minutes": 30, "checkin_grace_minutes": 15},
+        headers=h_admin,
+    )
+    assert r.status_code == 200, r.text
+
+    first = client.post(
+        "/api/reservations",
+        json={
+            "space_id": client.space_id,
+            "start_at": _tomorrow_at(10, 0).isoformat(),
+            "end_at": _tomorrow_at(11, 0).isoformat(),
+        },
+        headers=h1,
+    )
+    assert first.status_code == 201, first.text
+
+    second = client.post(
+        "/api/reservations",
+        json={
+            "space_id": client.space_id,
+            "start_at": _tomorrow_at(13, 0).isoformat(),
+            "end_at": _tomorrow_at(13, 30).isoformat(),
+        },
+        headers=h1,
+    )
+    assert second.status_code == 400, second.text

@@ -149,6 +149,46 @@ def test_admin_block_not_auto_marked_no_show(client):
     assert status == "confirmed"
 
 
+def test_regular_reservation_auto_marked_no_show(client):
+    """A normal booking nobody checked in to is marked no_show once the grace period passes."""
+    from app.models.reservation import Reservation
+    from tests.conftest import TestingSessionLocal
+
+    h_admin = auth_header(client, "admin", "admin")
+    h1 = auth_header(client, "u1@example.org")
+    booked = client.post(
+        "/api/reservations",
+        json={
+            "space_id": client.space_id,
+            "start_at": _tomorrow_at(9, 0).isoformat(),
+            "end_at": _tomorrow_at(10, 0).isoformat(),
+        },
+        headers=h1,
+    )
+    assert booked.status_code == 201, booked.text
+    rid = booked.json()["id"]
+
+    # Simulate the reservation's start time already being well past the check-in grace period.
+    s = TestingSessionLocal()
+    row = s.get(Reservation, rid)
+    row.start_at = (datetime.now(KST) - timedelta(hours=1)).replace(
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    s.commit()
+    s.close()
+
+    worker = client.post("/api/admin/run-no-show-worker", headers=h_admin)
+    assert worker.status_code == 200, worker.text
+    assert worker.json() == {"cancelled_as_no_show": 1}
+
+    s = TestingSessionLocal()
+    status = s.get(Reservation, rid).status
+    s.close()
+    assert status == "no_show"
+
+
 def test_cannot_check_in_to_admin_block(client):
     h_admin = auth_header(client, "admin", "admin")
     block = client.post(
