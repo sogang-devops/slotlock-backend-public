@@ -1,0 +1,81 @@
+name: slotlock-backend # 실행 디렉터리와 상관없이 프로젝트 이름 고정 (Jenkins 배포와 동일)
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:?POSTGRES_USER is required}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+      POSTGRES_DB: "${POSTGRES_DB:?POSTGRES_DB is required}"
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    image: slotlock-backend-api:latest
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: "postgresql+psycopg2://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:?POSTGRES_DB is required}"
+      REDIS_URL: redis://redis:6379/0
+      REDIS_ENABLED: "${REDIS_ENABLED:-true}"
+      SECRET_KEY: "${SECRET_KEY:?SECRET_KEY is required}"
+      ACCESS_TOKEN_EXPIRE_MINUTES: "${ACCESS_TOKEN_EXPIRE_MINUTES:-15}"
+      REFRESH_TOKEN_EXPIRE_DAYS: "${REFRESH_TOKEN_EXPIRE_DAYS:-14}"
+      AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-false}"
+      SEED_DEMO_ACCOUNTS: "${SEED_DEMO_ACCOUNTS:-false}"
+      SEED_ADMIN_EMAIL: "${SEED_ADMIN_EMAIL:-}"
+      SEED_ADMIN_PASSWORD: "${SEED_ADMIN_PASSWORD:-}"
+      SEED_STUDENT_EMAIL: "${SEED_STUDENT_EMAIL:-}"
+      SEED_STUDENT_PASSWORD: "${SEED_STUDENT_PASSWORD:-}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000,http://localhost,http://web}"
+      DEBUG: "${DEBUG:-true}"
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  no-show-worker:
+    build: .
+    image: slotlock-backend-api:latest # api와 이미지를 공유 (Jenkins에서 한 번만 빌드/전송)
+    restart: unless-stopped
+    command: ["python", "scripts/no_show_worker.py"]
+    environment:
+      DATABASE_URL: "postgresql+psycopg2://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:?POSTGRES_DB is required}"
+      REDIS_URL: redis://redis:6379/0
+      REDIS_ENABLED: "${REDIS_ENABLED:-true}"
+      SECRET_KEY: "${SECRET_KEY:?SECRET_KEY is required}"
+    depends_on:
+      api:
+        condition: service_started
+
+volumes:
+  pgdata:
+    # 레포 분리 전(devops-team-project)에 쌓인 DB 데이터를 그대로 이어서 쓰기 위해 기존 볼륨 이름 유지
+    name: devops-team-project_pgdata
+
+# slotlock-gateway·프론트엔드와 공유하는 네트워크. 먼저 생성 필요: docker network create slotlock-net
+networks:
+  default:
+    name: slotlock-net
+    external: true

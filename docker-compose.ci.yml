@@ -1,0 +1,16 @@
+services:
+  db:
+    ports: !reset []
+  api:
+    ports: !reset []
+
+# CI 테스트 스택은 운영 DB 볼륨(devops-team-project_pgdata)을 건드리지 않도록 빌드마다 임시 볼륨을 씀 (down -v 때 함께 삭제)
+volumes:
+  pgdata:
+    name: ${CI_PROJECT:-slotlock-ci}_pgdata
+
+# CI 테스트 스택은 slotlock-net에 붙지 않고 빌드마다 임시 네트워크를 만들어 씀 (down -v 때 함께 삭제)
+networks:
+  default:
+    name: ${CI_PROJECT:-slotlock-ci}_net
+    external: false

@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.DS_Store
+*.log
+pgdata/
+
+# Local work rules and Codex
+AGENTS.md
+CODE_CONVENTION.md
+.codex/
+.agents/

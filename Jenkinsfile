@@ -1,0 +1,175 @@
+pipeline {
+    agent any
+
+    environment {
+        REMOTE_USER     = "${env.SLOTLOCK_REMOTE_USER}"
+        REMOTE_HOST     = "${env.SLOTLOCK_REMOTE_HOST}"
+        REMOTE_PATH     = "${env.SLOTLOCK_REMOTE_PATH}"
+        REPO_URL        = 'https://github.com/sogang-devops/slotlock-backend'
+        BRANCH_NAME     = 'develop'
+        REPO_DIR        = 'slotlock-backend'                  // 배포 서버의 백엔드 전용 디렉터리 (.env, compose 파일만 존재 — 소스 코드 없음)
+        COMPOSE_PROJECT = 'slotlock-backend'                  // docker-compose.yml의 name:과 동일. 프론트·gateway와는 slotlock-net 네트워크로 연결
+        IMAGE           = 'slotlock-backend-api:latest'       // api / no-show-worker가 공유하는 이미지 (docker-compose.yml image: 필드와 동일)
+        LEGACY_PROJECT  = 'devops-team-project'               // 레포 분리 전 백엔드가 떠 있던 compose 프로젝트 (이전 확인용)
+
+        CI_PROJECT      = "slotlock-ci-${env.BUILD_NUMBER}"   // Test 단계에서만 쓰는 임시(격리) 스택 이름
+        CI_FILES        = "-f docker-compose.yml -f docker-compose.ci.yml"
+    }
+
+    options {
+        timeout(time: 20, unit: 'MINUTES')
+        disableConcurrentBuilds()
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                git url: "${REPO_URL}",
+                    branch: "${BRANCH_NAME}",
+                    credentialsId: 'github-pat'
+            }
+        }
+
+        // 별도 Secret file 크리덴셜을 새로 만드는 대신, 배포 서버에 이미 있는 진짜 .env를
+        // 그대로 가져와 쓴다 (roy의 방식은 .env가 크리덴셜/서버 두 곳에 있어 갱신을 두 번 해야 하는 단점이 있었음).
+        stage('Fetch env from deploy server') {
+            steps {
+                sshagent(credentials: ['deploy-key']) {
+                    sh '''#!/bin/bash
+                        set -euo pipefail
+                        scp -o StrictHostKeyChecking=accept-new \
+                            "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_PATH}/${REPO_DIR}/.env" .env
+                        chmod 600 .env
+                    '''
+                }
+            }
+        }
+
+        stage('Build Image') {
+            steps {
+                sh '''#!/bin/bash
+                    set -euo pipefail
+
+                    docker compose -p "$COMPOSE_PROJECT" build api
+
+                    docker image inspect "$IMAGE" > /dev/null
+                    echo "Built image: $IMAGE"
+                '''
+            }
+        }
+
+        stage('Test') {
+            steps {
+                sh '''#!/bin/bash
+                    set -euo pipefail
+
+                    docker compose -p "$CI_PROJECT" --env-file .env $CI_FILES up -d db redis api
+
+                    echo "api 기동 대기 중..."
+                    for i in $(seq 1 30); do
+                        if docker compose -p "$CI_PROJECT" --env-file .env $CI_FILES logs api 2>&1 | grep -q "Application startup complete"; then
+                            break
+                        fi
+                        sleep 2
+                    done
+
+                    docker compose -p "$CI_PROJECT" --env-file .env $CI_FILES exec -T db \
+                        psql -U slotlock -d slotlock -c "CREATE DATABASE slotlock_test" || true
+
+                    docker compose -p "$CI_PROJECT" --env-file .env $CI_FILES exec -T api sh -c '
+                        pip install --no-cache-dir python-dotenv &&
+                        TEST_DATABASE_URL="${DATABASE_URL%/slotlock}/slotlock_test" pytest -v
+                    '
+                '''
+            }
+        }
+
+        stage('Ship Image') {
+            steps {
+                sshagent(credentials: ['deploy-key']) {
+                    sh '''#!/bin/bash
+                        set -euo pipefail
+                        SSH_OPTS="-o StrictHostKeyChecking=accept-new"
+
+                        # 1. 배포 디렉터리 준비
+                        ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p '${REMOTE_PATH}/${REPO_DIR}'"
+
+                        # 2. 이미지 전송 (압축 → SSH → load)
+                        docker save "$IMAGE" | gzip | \
+                            ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" 'gunzip | docker load'
+
+                        # 3. compose 파일과 db 초기화 스크립트 전송 (.env는 서버에 있는 것을 그대로 사용)
+                        ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p '${REMOTE_PATH}/${REPO_DIR}/scripts'"
+                        scp $SSH_OPTS docker-compose.yml "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_PATH}/${REPO_DIR}/"
+                        scp $SSH_OPTS scripts/init-db.sql "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_PATH}/${REPO_DIR}/scripts/"
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy Backend') {
+            steps {
+                sshagent(credentials: ['deploy-key']) {
+                    sh '''#!/bin/bash
+                        set -euo pipefail
+
+                        ssh -o StrictHostKeyChecking=accept-new "${REMOTE_USER}@${REMOTE_HOST}" \
+                            "REMOTE_PATH='${REMOTE_PATH}' REPO_DIR='${REPO_DIR}' COMPOSE_PROJECT='${COMPOSE_PROJECT}' LEGACY_PROJECT='${LEGACY_PROJECT}' bash -se" <<'ENDSSH'
+                        set -euo pipefail
+                        cd "$REMOTE_PATH/$REPO_DIR"
+
+                        if [ ! -f .env ]; then
+                            echo "ERROR: $(pwd)/.env 가 없습니다. 서버에 먼저 생성하세요." >&2
+                            exit 1
+                        fi
+
+                        # 레포 분리 전 프로젝트의 백엔드 컨테이너가 남아 있으면 같은 DB 볼륨·서비스 이름을 두 벌이 쓰게 되므로 먼저 제거
+                        # (컨테이너만 지움. DB 볼륨은 이름을 유지해 새 프로젝트가 그대로 이어서 사용. web은 건드리지 않음)
+                        for svc in no-show-worker api redis db; do
+                            ids=$(docker ps -aq --filter "label=com.docker.compose.project=$LEGACY_PROJECT" --filter "label=com.docker.compose.service=$svc")
+                            if [ -n "$ids" ]; then
+                                echo "이전 프로젝트($LEGACY_PROJECT)의 $svc 컨테이너 제거"
+                                docker stop $ids > /dev/null
+                                docker rm $ids > /dev/null
+                            fi
+                        done
+
+                        # 빌드 없이 방금 load한 이미지로 기동. 변경이 없는 db/redis는 그대로 두고 api/no-show-worker만 새 이미지로 교체됨
+                        docker compose -p "$COMPOSE_PROJECT" up -d --no-build --pull missing
+                        docker compose -p "$COMPOSE_PROJECT" ps
+
+                        # 교체되고 남은 이전 이미지 정리
+                        docker image prune -f > /dev/null
+
+                        # 헬스 체크
+                        for i in $(seq 1 10); do
+                            if curl -fsS http://localhost:8000/health > /dev/null; then
+                                echo "Backend is up"; exit 0
+                            fi
+                            sleep 3
+                        done
+                        echo "Backend health check failed" >&2
+                        docker compose -p "$COMPOSE_PROJECT" logs api --tail=50
+                        exit 1
+ENDSSH
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            sh 'docker compose -p "$CI_PROJECT" $CI_FILES down -v || true'
+            // Jenkins 서버 워크스페이스에 비밀값이 남지 않도록 .env 삭제
+            sh 'rm -f .env'
+            sh 'docker image prune -f || true'
+        }
+        success {
+            echo "빌드 성공: #${env.BUILD_NUMBER} (commit ${env.GIT_COMMIT})"
+        }
+        failure {
+            echo "빌드 실패: #${env.BUILD_NUMBER}"
+        }
+    }
+}

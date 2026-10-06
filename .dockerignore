@@ -6,3 +6,10 @@ __pycache__/
 venv/
 .env
 *.log
+
+# 빌드 컨텍스트가 레포 루트이므로 이미지에 필요 없는 파일 제외
+.git/
+.env.example
+Jenkinsfile
+docker-compose*.yml
+README.md
