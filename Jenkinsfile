@@ -6,7 +6,7 @@ pipeline {
         REMOTE_HOST     = "${env.SLOTLOCK_REMOTE_HOST}"
         REMOTE_PATH     = "${env.SLOTLOCK_REMOTE_PATH}"
         REPO_URL        = 'https://github.com/sogang-devops/slotlock-backend'
-        BRANCH_NAME     = 'feature/discord-deploy-notify'
+        BRANCH_NAME     = 'develop'
         REPO_DIR        = 'slotlock-backend'                  // 배포 서버의 백엔드 전용 디렉터리 (.env, compose 파일만 존재 — 소스 코드 없음)
         COMPOSE_PROJECT = 'slotlock-backend'                  // docker-compose.yml의 name:과 동일. 프론트·gateway와는 slotlock-net 네트워크로 연결
         IMAGE           = 'slotlock-backend-api:latest'       // api / no-show-worker가 공유하는 이미지 (docker-compose.yml image: 필드와 동일)
@@ -167,9 +167,63 @@ ENDSSH
         }
         success {
             echo "빌드 성공: #${env.BUILD_NUMBER} (commit ${env.GIT_COMMIT})"
+            script {
+                sendDiscord('배포 성공', 3066993)
+            }
         }
         failure {
             echo "빌드 실패: #${env.BUILD_NUMBER}"
+            script {
+                sendDiscord('배포 실패', 15158332)
+            }
         }
+        aborted {
+            script {
+                sendDiscord('배포 중단', 9807270)
+            }
+        }
+    }
+}
+
+// Discord 알림 전송. 크리덴셜(slotlock-discord-deploy, Secret text)이 없거나 전송이 실패해도
+// 배포 결과(SUCCESS/FAILURE)가 바뀌지 않도록 예외를 삼킨다.
+def sendDiscord(String status, int color) {
+    try {
+        withCredentials([
+            string(
+                credentialsId: 'slotlock-discord-deploy',
+                variable: 'DISCORD_WEBHOOK_URL'
+            )
+        ]) {
+            sh """#!/bin/bash
+                set +x
+
+                curl --fail --silent --show-error \\
+                    -H 'Content-Type: application/json' \\
+                    -d '{
+                        "embeds": [{
+                            "title": "SlotLock ${status}",
+                            "color": ${color},
+                            "fields": [
+                                {
+                                    "name": "Job",
+                                    "value": "${env.JOB_NAME} #${env.BUILD_NUMBER}",
+                                    "inline": true
+                                },
+                                {
+                                    "name": "Branch",
+                                    "value": "${env.BRANCH_NAME ?: 'develop'}",
+                                    "inline": true
+                                }
+                            ],
+                            "url": "${env.BUILD_URL}"
+                        }]
+                    }' \\
+                    "\$DISCORD_WEBHOOK_URL" \\
+                    || echo "Discord 알림 전송에 실패했습니다."
+            """
+        }
+    } catch (err) {
+        echo "Discord 알림을 건너뜁니다: ${err.getMessage()}"
     }
 }
