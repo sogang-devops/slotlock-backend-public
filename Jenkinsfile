@@ -6,7 +6,7 @@ pipeline {
         REMOTE_HOST     = "${env.SLOTLOCK_REMOTE_HOST}"
         REMOTE_PATH     = "${env.SLOTLOCK_REMOTE_PATH}"
         REPO_URL        = 'https://github.com/sogang-devops/slotlock-backend'
-        BRANCH_NAME     = 'develop'
+        BRANCH_NAME     = 'feature/discord-deploy-notify'
         REPO_DIR        = 'slotlock-backend'                  // 배포 서버의 백엔드 전용 디렉터리 (.env, compose 파일만 존재 — 소스 코드 없음)
         COMPOSE_PROJECT = 'slotlock-backend'                  // docker-compose.yml의 name:과 동일. 프론트·gateway와는 slotlock-net 네트워크로 연결
         IMAGE           = 'slotlock-backend-api:latest'       // api / no-show-worker가 공유하는 이미지 (docker-compose.yml image: 필드와 동일)
