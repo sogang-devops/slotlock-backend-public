@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.deps import get_admin_user, get_current_user
 from app.database import get_db
+from app.models.reservation import Reservation, ReservationStatus
 from app.models.space import Space, SpaceOperatingHours, SpaceStatus
 from app.models.user import User
 from app.schemas.reservation import SlotOut, SlotsResponse
@@ -16,7 +17,7 @@ router = APIRouter(prefix="/spaces", tags=["spaces"])
 KST = ZoneInfo("Asia/Seoul")
 
 
-def to_space_out(space: Space) -> SpaceOut:
+def to_space_out(space: Space, is_currently_available: bool = True) -> SpaceOut:
     """기존 화면 호환용 표시값과 새 구조화 공간 정보를 함께 반환한다."""
     operating_hours = sorted(space.operating_hours, key=lambda item: item.day_of_week)
     return SpaceOut(
@@ -35,10 +36,11 @@ def to_space_out(space: Space) -> SpaceOut:
         open_time=min(item.opened_at for item in operating_hours),
         close_time=max(item.closed_at for item in operating_hours),
         is_active=space.status == SpaceStatus.ACTIVE,
+        is_currently_available=is_currently_available,
     )
 
 
-def to_space_list_out(space: Space) -> SpaceListOut:
+def to_space_list_out(space: Space, unavailable_space_ids: set[int] | None = None) -> SpaceListOut:
     """공간 목록 화면에 필요한 요약 정보만 반환한다."""
     operating_hours = sorted(space.operating_hours, key=lambda item: item.day_of_week)
     return SpaceListOut(
@@ -56,11 +58,30 @@ def to_space_list_out(space: Space) -> SpaceListOut:
         open_time=min(item.opened_at for item in operating_hours),
         close_time=max(item.closed_at for item in operating_hours),
         is_active=space.status == SpaceStatus.ACTIVE,
+        is_currently_available=space.id not in (unavailable_space_ids or set()),
     )
+
+
+def current_unavailable_space_ids(db: Session) -> set[int]:
+    now = datetime.now(KST)
+    return {
+        space_id
+        for (space_id,) in (
+            db.query(Reservation.space_id)
+            .filter(
+                Reservation.status.in_(ReservationStatus.ACTIVE),
+                Reservation.start_at <= now,
+                Reservation.end_at > now,
+            )
+            .distinct()
+            .all()
+        )
+    }
 
 
 @router.get("", response_model=list[SpaceListOut])
 def list_spaces(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    unavailable_space_ids = current_unavailable_space_ids(db)
     spaces = (
         db.query(Space)
         .options(selectinload(Space.operating_hours))
@@ -68,7 +89,7 @@ def list_spaces(db: Session = Depends(get_db), _: User = Depends(get_current_use
         .order_by(Space.building_name, Space.location_detail, Space.space_label)
         .all()
     )
-    return [to_space_list_out(space) for space in spaces]
+    return [to_space_list_out(space, unavailable_space_ids) for space in spaces]
 
 
 @router.get("/{space_id}", response_model=SpaceOut)
@@ -81,7 +102,7 @@ def get_space(space_id: int, db: Session = Depends(get_db), _: User = Depends(ge
     )
     if not space:
         raise HTTPException(status_code=404, detail="Space not found")
-    return to_space_out(space)
+    return to_space_out(space, space.id not in current_unavailable_space_ids(db))
 
 
 @router.get("/{space_id}/slots", response_model=SlotsResponse)

@@ -38,6 +38,7 @@ class SpaceListOut(BaseModel):
     open_time: time
     close_time: time
     is_active: bool
+    is_currently_available: bool
 
     model_config = {"from_attributes": True}
 

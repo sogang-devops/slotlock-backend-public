@@ -3,6 +3,9 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from tests.conftest import auth_header
+from app.models.reservation import Reservation, ReservationStatus
+from app.models.user import User
+from tests.conftest import TestingSessionLocal
 
 KST = ZoneInfo("Asia/Seoul")
 
@@ -65,3 +68,30 @@ def test_closed_day_returns_no_slots(client):
 
     assert response.status_code == 200, response.text
     assert response.json()["slots"] == []
+
+
+def test_space_list_marks_currently_reserved_space_unavailable(client):
+    """The list summary reflects a reservation that overlaps the current time."""
+    session = TestingSessionLocal()
+    try:
+        user = session.query(User).filter(User.email == "u1@example.org").one()
+        now = datetime.now(KST)
+        start = now.replace(minute=(now.minute // 30) * 30, second=0, microsecond=0) - timedelta(minutes=30)
+        session.add(
+            Reservation(
+                user_id=user.id,
+                space_id=client.space_id,
+                start_at=start,
+                end_at=start + timedelta(hours=1),
+                status=ReservationStatus.CONFIRMED,
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    header = auth_header(client, "u1@example.org")
+    response = client.get("/api/spaces", headers=header)
+    assert response.status_code == 200, response.text
+    space = next(item for item in response.json() if item["id"] == client.space_id)
+    assert space["is_currently_available"] is False
