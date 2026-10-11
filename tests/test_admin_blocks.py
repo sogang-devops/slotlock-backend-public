@@ -168,14 +168,18 @@ def test_regular_reservation_auto_marked_no_show(client):
     assert booked.status_code == 201, booked.text
     rid = booked.json()["id"]
 
-    # Simulate the reservation's start time already being well past the check-in grace period.
+    # Simulate a normal reservation whose start time is already well past the
+    # check-in grace period.  Keep created_at before start_at: moving only
+    # start_at would incorrectly turn this fixture into a late booking.
     s = TestingSessionLocal()
     row = s.get(Reservation, rid)
-    row.start_at = (datetime.now(KST) - timedelta(hours=1)).replace(
+    past_start = (datetime.now(KST) - timedelta(hours=1)).replace(
         minute=0,
         second=0,
         microsecond=0,
     )
+    row.start_at = past_start
+    row.created_at = past_start - timedelta(minutes=1)
     s.commit()
     s.close()
 
