@@ -2,7 +2,7 @@ from datetime import time
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.models.space import SpaceStatus, SpaceType
+from app.models.space import SeatLayout, SpaceStatus, SpaceType
 
 
 class SpaceOperatingHoursOut(BaseModel):
@@ -33,6 +33,7 @@ class SpaceListOut(BaseModel):
     description: str | None
     capacity: int
     status: SpaceStatus
+    seat_layout: SeatLayout | None = None
     location: str
     open_time: time
     close_time: time
@@ -52,6 +53,7 @@ class SpaceCreate(BaseModel):
     space_type: SpaceType
     description: str | None = None
     capacity: int = Field(default=4, ge=1, le=100)
+    seat_layout: SeatLayout | None = None
     operating_hours: list[SpaceOperatingHoursCreate] = Field(min_length=1, max_length=7)
 
     @model_validator(mode="after")

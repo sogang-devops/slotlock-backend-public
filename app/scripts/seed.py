@@ -40,18 +40,22 @@ def create_operating_hours() -> list[SpaceOperatingHours]:
 
 
 def seed_spaces(db: Session) -> None:
-    """초기 스터디룸과 개별 좌석 예약 공간을 한 번만 생성한다."""
-    if db.query(Space.id).first():
-        return
+    """초기 스터디룸과 개별 좌석 예약 공간을 멱등하게 생성한다."""
+    existing_keys = set(
+        db.query(Space.building_name, Space.location_detail, Space.space_label).all()
+    )
 
     spaces: list[Space] = []
     for building_name, location_detail in STUDY_ROOM_LOCATIONS:
         for room_number in range(1, 5):
+            space_label = f"스터디룸 {room_number}"
+            if (building_name, location_detail, space_label) in existing_keys:
+                continue
             spaces.append(
                 Space(
                     building_name=building_name,
                     location_detail=location_detail,
-                    space_label=f"스터디룸 {room_number}",
+                    space_label=space_label,
                     space_type=SpaceType.STUDY_ROOM,
                     capacity=10,
                     status=SpaceStatus.ACTIVE,
@@ -61,11 +65,14 @@ def seed_spaces(db: Session) -> None:
 
     for building_name, location_detail, seat_count in READING_ROOMS:
         for seat_number in range(1, seat_count + 1):
+            space_label = f"좌석 {seat_number:03d}"
+            if (building_name, location_detail, space_label) in existing_keys:
+                continue
             spaces.append(
                 Space(
                     building_name=building_name,
                     location_detail=location_detail,
-                    space_label=f"좌석 {seat_number:03d}",
+                    space_label=space_label,
                     space_type=SpaceType.SEAT,
                     capacity=1,
                     status=SpaceStatus.ACTIVE,
@@ -73,9 +80,10 @@ def seed_spaces(db: Session) -> None:
                 )
             )
 
-    db.add_all(spaces)
-    db.commit()
-    logger.info("초기 예약 공간 %d개를 생성했습니다.", len(spaces))
+    if spaces:
+        db.add_all(spaces)
+        db.commit()
+        logger.info("초기 예약 공간 %d개를 생성했습니다.", len(spaces))
 
 def seed_demo_accounts(db: Session) -> None:
     settings = get_settings()

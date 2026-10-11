@@ -28,6 +28,7 @@ def to_space_out(space: Space) -> SpaceOut:
         description=space.description,
         capacity=space.capacity,
         status=space.status,
+        seat_layout=space.seat_layout,
         operating_hours=[SpaceOperatingHoursOut.model_validate(item) for item in operating_hours],
         name=f"{space.building_name} {space.location_detail} {space.space_label}",
         location=f"{space.building_name} {space.location_detail}",
@@ -49,6 +50,7 @@ def to_space_list_out(space: Space) -> SpaceListOut:
         description=space.description,
         capacity=space.capacity,
         status=space.status,
+        seat_layout=space.seat_layout,
         name=f"{space.building_name} {space.location_detail} {space.space_label}",
         location=f"{space.building_name} {space.location_detail}",
         open_time=min(item.opened_at for item in operating_hours),
@@ -135,6 +137,7 @@ def create_space(
         description=body.description,
         capacity=body.capacity,
         status=SpaceStatus.ACTIVE,
+        seat_layout=body.seat_layout,
         operating_hours=[
             SpaceOperatingHours(
                 day_of_week=item.day_of_week,
