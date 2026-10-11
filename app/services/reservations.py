@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.reservation import Reservation, ReservationStatus
-from app.models.space import Space, SpaceStatus
+from app.models.space import Space, SpaceStatus, SpaceType
 from app.models.user import User
 from app.services.cache import cache_delete_pattern
 from app.services.settings import get_app_settings
@@ -98,6 +98,19 @@ def _ensure_within_operating_hours(db: Session, space: Space, start_at: datetime
         raise HTTPException(status_code=400, detail="Outside space operating hours")
 
 
+def _ensure_realtime_seat_booking(space: Space, start_at: datetime, end_at: datetime) -> None:
+    """Seats are for same-day use only; other spaces retain advance booking."""
+    if space.space_type != SpaceType.SEAT:
+        return
+
+    today = datetime.now(KST).date()
+    if start_at.date() != today or end_at.date() != today:
+        raise HTTPException(status_code=400, detail="열람 좌석은 오늘만 예약할 수 있습니다.")
+
+    if end_at <= datetime.now(KST):
+        raise HTTPException(status_code=400, detail="종료된 시간대는 예약할 수 없습니다.")
+
+
 def create_reservation(
     db: Session,
     user: User,
@@ -126,6 +139,7 @@ def create_reservation(
         )
 
     _ensure_within_operating_hours(db, space, start_at, end_at)
+    _ensure_realtime_seat_booking(space, start_at, end_at)
 
     if settings.daily_reservation_limit_minutes is not None:
         duration_minutes = int((end_at - start_at).total_seconds() // 60)
