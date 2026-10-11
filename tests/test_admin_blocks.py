@@ -169,7 +169,7 @@ def test_regular_reservation_auto_marked_no_show(client):
     rid = booked.json()["id"]
 
     # Simulate a normal reservation whose start time is already well past the
-    # check-in grace period. Keep created_at before start_at: moving only
+    # check-in grace period.  Keep created_at before start_at: moving only
     # start_at would incorrectly turn this fixture into a late booking.
     s = TestingSessionLocal()
     row = s.get(Reservation, rid)
