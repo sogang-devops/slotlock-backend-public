@@ -14,12 +14,34 @@ from app.services.cache import cache_delete_pattern
 from app.services.settings import get_app_settings
 
 KST = ZoneInfo("Asia/Seoul")
+LATE_BOOKING_CHECKIN_WINDOW = timedelta(minutes=10)
 
 
 def _ensure_aware(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=KST)
     return dt.astimezone(KST)
+
+
+def _as_utc(dt: datetime) -> datetime:
+    """Normalize persisted timestamps before comparing them with the current UTC time."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _check_in_deadline(reservation: Reservation, grace: timedelta) -> datetime:
+    """Return the last moment a reservation can be checked in.
+
+    A booking made after its start time must not already be expired.  In that
+    case the member has a fixed ten-minute window from the booking creation
+    time; otherwise the usual configurable window from the start time applies.
+    """
+    start = _as_utc(reservation.start_at)
+    created = _as_utc(reservation.created_at)
+    if created > start:
+        return created + LATE_BOOKING_CHECKIN_WINDOW
+    return start + grace
 
 
 def _ensure_slot_aligned(start_at: datetime, end_at: datetime, slot_minutes: int) -> None:
@@ -219,11 +241,11 @@ def check_in(db: Session, user: User, reservation_id: int) -> Reservation:
     if r.status != ReservationStatus.CONFIRMED:
         raise HTTPException(status_code=400, detail=f"Cannot check in status={r.status}")
     now = datetime.now(timezone.utc)
-    start = r.start_at if r.start_at.tzinfo else r.start_at.replace(tzinfo=timezone.utc)
     grace = timedelta(minutes=get_app_settings(db).checkin_grace_minutes)
+    start = _as_utc(r.start_at)
     if now < start - grace:
         raise HTTPException(status_code=400, detail="Too early to check in")
-    if now > start + grace:
+    if now > _check_in_deadline(r, grace):
         raise HTTPException(status_code=400, detail="Check-in window expired")
     r.status = ReservationStatus.CHECKED_IN
     r.checked_in_at = now
@@ -283,18 +305,20 @@ def auto_cancel_no_shows(db: Session) -> int:
     """
     settings = get_app_settings(db)
     now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(minutes=settings.checkin_grace_minutes)
     rows = (
         db.query(Reservation)
         .filter(
             Reservation.status == ReservationStatus.CONFIRMED,
             Reservation.is_admin_block.is_(False),
-            Reservation.start_at < cutoff,
+            Reservation.start_at < now,
         )
         .all()
     )
     count = 0
     for r in rows:
+        grace = timedelta(minutes=settings.checkin_grace_minutes)
+        if now <= _check_in_deadline(r, grace):
+            continue
         r.status = ReservationStatus.NO_SHOW
         count += 1
         cache_delete_pattern(f"slots:{r.space_id}:*")
