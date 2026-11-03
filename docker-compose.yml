@@ -69,6 +69,36 @@ services:
       api:
         condition: service_started
 
+  # ── 모니터링 exporter (모니터링 서버 192.0.2.4 의 Prometheus가 Tailscale로 수집) ──
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    restart: unless-stopped
+    network_mode: host # 호스트 네트워크 지표를 정확히 보려면 host 모드 필요
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=${EXPORTER_BIND_IP:-127.0.0.1}:9100 # Tailscale IP에만 바인딩
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    restart: unless-stopped
+    privileged: true
+    devices:
+      - /dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=15s
+    ports:
+      - "${EXPORTER_BIND_IP:-127.0.0.1}:8081:8080"
+
 volumes:
   pgdata:
     # 레포 분리 전(devops-team-project)에 쌓인 DB 데이터를 그대로 이어서 쓰기 위해 기존 볼륨 이름 유지
