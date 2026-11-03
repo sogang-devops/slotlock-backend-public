@@ -8,6 +8,8 @@ from app.api import admin, auth, reservations, spaces
 from app.config import get_settings
 from app.database import SessionLocal
 from app.scripts.seed import seed_if_empty
+from prometheus_fastapi_instrumentator import Instrumentator  # ← 추가
+
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("slotlock")
@@ -54,3 +56,5 @@ def create_app() -> FastAPI:
 
 
 app = create_app()
+Instrumentator().instrument(app).expose(app, endpoint="/metrics", include_in_schema=False)
+
