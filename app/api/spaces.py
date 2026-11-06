@@ -2,8 +2,10 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session, selectinload
 
+from app.config import get_settings
 from app.core.deps import get_admin_user, get_current_user
 from app.database import get_db
 from app.models.reservation import Reservation, ReservationStatus
@@ -11,10 +13,14 @@ from app.models.space import Space, SpaceOperatingHours, SpaceStatus
 from app.models.user import User
 from app.schemas.reservation import SlotOut, SlotsResponse
 from app.schemas.space import SpaceCreate, SpaceListOut, SpaceOperatingHoursOut, SpaceOut
+from app.services.cache import cache_delete_pattern, cache_get, cache_set
 from app.services.slots import generate_slots
 
 router = APIRouter(prefix="/spaces", tags=["spaces"])
 KST = ZoneInfo("Asia/Seoul")
+
+# 공간 목록 중 거의 바뀌지 않는 정적 정보만 캐시한다. is_currently_available 은 예약에 따라 계속 변하므로 캐시하지 않는다.
+SPACES_CACHE_KEY = "spaces:list:v1"
 
 
 def to_space_out(space: Space, is_currently_available: bool = True) -> SpaceOut:
@@ -79,9 +85,8 @@ def current_unavailable_space_ids(db: Session) -> set[int]:
     }
 
 
-@router.get("", response_model=list[SpaceListOut])
-def list_spaces(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    unavailable_space_ids = current_unavailable_space_ids(db)
+def build_space_list_payload(db: Session) -> list[dict]:
+    """활성 공간 목록을 JSON 직렬화 가능한 dict 목록으로 만든다. (is_currently_available 은 호출 측에서 채운다)"""
     spaces = (
         db.query(Space)
         .options(selectinload(Space.operating_hours))
@@ -89,7 +94,24 @@ def list_spaces(db: Session = Depends(get_db), _: User = Depends(get_current_use
         .order_by(Space.building_name, Space.location_detail, Space.space_label)
         .all()
     )
-    return [to_space_list_out(space, unavailable_space_ids) for space in spaces]
+    return [to_space_list_out(space).model_dump(mode="json") for space in spaces]
+
+
+@router.get("", response_model=list[SpaceListOut])
+def list_spaces(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    # 공간 1,000여 개를 매번 ORM 으로 읽고 검증·직렬화하면 CPU 와 DB 연결 점유 시간이 크다. 정적 정보는 Redis 에 캐시한다.
+    # Redis 가 꺼져 있으면 cache_get 이 None 을 돌려주므로 기존처럼 DB 에서 읽는다.
+    payload = cache_get(SPACES_CACHE_KEY)
+    if payload is None:
+        payload = build_space_list_payload(db)
+        ttl = get_settings().spaces_cache_ttl_seconds
+        if ttl > 0:
+            cache_set(SPACES_CACHE_KEY, payload, ttl=ttl)
+
+    unavailable_space_ids = current_unavailable_space_ids(db)
+    for item in payload:
+        item["is_currently_available"] = item["id"] not in unavailable_space_ids
+    return JSONResponse(content=payload)
 
 
 @router.get("/{space_id}", response_model=SpaceOut)
@@ -171,4 +193,5 @@ def create_space(
     db.add(space)
     db.commit()
     db.refresh(space)
+    cache_delete_pattern("spaces:list:*")  # 새 공간이 목록에 바로 보이도록 캐시 무효화
     return to_space_out(space)
