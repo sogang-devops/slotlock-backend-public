@@ -21,6 +21,33 @@ class Notification(BaseModel):
     alerts: list[dict]
 
 
+async def deliver_summary(client, alerts, evidence):
+    discord_url = os.environ.get("DISCORD_WEBHOOK_URL")
+    if not discord_url:
+        return "unconfigured"
+
+    rows = []
+    for name, results in evidence.items():
+        values = [
+            f"{row['metric'].get('method', '')} {row['metric'].get('handler', '')} = {row['value'][1]}"
+            for row in results or []
+        ]
+        rows.append(f"- {name}: " + (", ".join(values) or ("조회 실패" if results is None else "표본 없음")))
+    summary = "\n".join(rows)
+    names = ", ".join(str(labels.get("alertname", "알림")) for labels in alerts)
+    message = f"**SlotLock 운영 분석**\n알림: {names[:250]}\n{summary}"
+    try:
+        response = await client.post(
+            discord_url,
+            json={"content": message[:1900], "allowed_mentions": {"parse": []}},
+            timeout=5,
+        )
+        response.raise_for_status()
+    except httpx.HTTPError:
+        return "failed"
+    return "sent"
+
+
 @app.post("/webhook")
 async def webhook(payload: Notification, authorization: str = Header(default="")):
     token = os.environ.get("AIOPS_WEBHOOK_TOKEN")
@@ -39,8 +66,11 @@ async def webhook(payload: Notification, authorization: str = Header(default="")
                 evidence[name] = response.json()["data"]["result"]
             except (httpx.HTTPError, ValueError, KeyError):
                 evidence[name] = None
+        alerts = [alert.get("labels", {}) for alert in payload.alerts if alert.get("status", "firing") == "firing"]
+        delivery = await deliver_summary(client, alerts, evidence) if alerts else "ignored"
     return {
         "status": "collected",
-        "alerts": [alert.get("labels", {}) for alert in payload.alerts],
+        "delivery": delivery,
+        "alerts": alerts,
         "evidence": evidence,
     }
