@@ -1,0 +1,47 @@
+// 팀 서버의 SlotLock 컨테이너 로그만 수집해 같은 서버의 Loki 로 보낸다.
+// 같은 서버에 있는 다른 스택(prometheus, grafana 등)의 로그는 수집하지 않는다.
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "slotlock" {
+  targets = discovery.docker.containers.targets
+
+  // compose 프로젝트가 slotlock-* 인 컨테이너만 남긴다 (backend, gateway, frontend)
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex         = "slotlock-.*"
+    action        = "keep"
+  }
+
+  // 로그 수집/모니터링용 컨테이너 자신은 제외
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "loki|alloy|cadvisor|node-exporter"
+    action        = "drop"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+loki.source.docker "slotlock" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.slotlock.output
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
