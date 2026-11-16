@@ -98,10 +98,15 @@ pipeline {
                         docker save "$IMAGE" | gzip | \
                             ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" 'gunzip | docker load'
 
-                        # 3. compose 파일과 db 초기화 스크립트 전송 (.env는 서버에 있는 것을 그대로 사용)
-                        ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p '${REMOTE_PATH}/${REPO_DIR}/scripts'"
-                        scp $SSH_OPTS docker-compose.yml "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_PATH}/${REPO_DIR}/"
-                        scp $SSH_OPTS scripts/init-db.sql "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_PATH}/${REPO_DIR}/scripts/"
+                        # 3. compose 파일, db 초기화 스크립트, 로그 수집(Loki/Alloy) 설정 전송 (.env는 서버에 있는 것을 그대로 사용)
+                        # compose가 bind mount 하는 파일은 서버에 반드시 있어야 한다. 없으면 Docker가 빈 디렉터리를 만들어 컨테이너 기동이 실패한다.
+                        R="${REMOTE_PATH}/${REPO_DIR}"
+                        ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p '$R/scripts' '$R/monitoring/loki'"
+                        # 이전 배포 실패로 Docker가 만든 빈 디렉터리가 남아 있으면 제거 (파일이거나 비어 있지 않으면 건드리지 않음)
+                        ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" "rmdir '$R/monitoring/loki/loki-config.yaml' '$R/monitoring/loki/alloy-config.alloy' 2>/dev/null || true"
+                        scp $SSH_OPTS docker-compose.yml "${REMOTE_USER}@${REMOTE_HOST}:$R/"
+                        scp $SSH_OPTS scripts/init-db.sql "${REMOTE_USER}@${REMOTE_HOST}:$R/scripts/"
+                        scp $SSH_OPTS monitoring/loki/loki-config.yaml monitoring/loki/alloy-config.alloy "${REMOTE_USER}@${REMOTE_HOST}:$R/monitoring/loki/"
                     '''
                 }
             }
