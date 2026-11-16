@@ -47,10 +47,40 @@ def test_empty_logs_is_reported_as_missing_not_as_healthy_signal():
     assert any("로그 없음" in m for m in d.missing)
 
 
+def test_api_log_query_excludes_metrics_and_health_access_logs():
+    api = webhook.log_query("api")
+    assert api.startswith('{service="api"}') and "metrics|health" in api
+    assert webhook.log_query("db") == '{service="db"}'  # 다른 서비스는 그대로
+    # LogQL 필터가 실제 uvicorn 접근 로그 형식과 맞는지 (파이썬 정규식으로 같은 패턴 확인)
+    import re
+
+    pattern = re.compile(api.split("`")[1])
+    assert pattern.search('INFO:     192.0.2.12:49832 - "GET /metrics HTTP/1.1" 200 OK')
+    assert pattern.search('INFO:     127.0.0.1:1 - "GET /health HTTP/1.1" 200 OK')
+    assert not pattern.search('INFO:     192.0.2.1:1 - "POST /api/reservations HTTP/1.1" 500 Internal Server Error')
+
+
 def test_fetch_logs_sorts_oldest_first_and_redacts(monkeypatch):
     streams = {"api": [(3, "third"), (1, "user student@example.org token=abc123"), (2, "second")]}
     logs = run_fetch(monkeypatch, loki_handler(streams))
-    assert logs["api"] == ["user [REDACTED_EMAIL] token=[REDACTED]", "second", "third"]
+    stamp = "01-01 00:00:00Z"  # 테스트 타임스탬프(1~3ns)는 1970-01-01
+    assert logs["api"] == [f"{stamp} user [REDACTED_EMAIL] token=[REDACTED]", f"{stamp} second", f"{stamp} third"]
+
+
+def test_log_lines_carry_a_readable_utc_timestamp():
+    assert webhook.log_stamp(0000000000000000000) == "11-16 07:07:51Z"
+
+
+def test_log_window_default_is_two_hours_and_is_sent_to_loki(monkeypatch):
+    sent = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.update({k: int(v) for k, v in request.url.params.items() if k in ("start", "end", "limit")})
+        return httpx.Response(200, json={"data": {"result": []}})
+
+    run_fetch(monkeypatch, handler)
+    assert webhook.LOG_WINDOW_SECONDS == 2 * 3600
+    assert sent["end"] - sent["start"] == webhook.LOG_WINDOW_SECONDS * 1_000_000_000
 
 
 def test_fetch_logs_partial_failure_keeps_successful_services(monkeypatch):
@@ -94,3 +124,5 @@ def test_claude_payload_contains_redacted_logs_and_untrusted_data_rule(monkeypat
     assert "hunter2" not in content and "192.0.2.2" not in content
     assert "최근 로그" in content and "Claude 분석" in out
     assert "신뢰할 수 없는 데이터" in sent["system"] and "권장 조치" in sent["system"]
+    # 로그 시각의 신선도를 판단할 수 있도록 현재 시각을 함께 주고, 오래된 줄을 원인으로 단정하지 않게 한다
+    assert "현재 시각(UTC)" in content and "현재 시각(UTC)" in sent["system"] and "오래된 줄" in sent["system"]

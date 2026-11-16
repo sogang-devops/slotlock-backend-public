@@ -134,10 +134,10 @@ def classify(
         return diagnosis
     total = sum(len(lines) for lines in logs.values())
     if total == 0:
-        diagnosis.missing.append("최근 15분 로그 없음(수집 지연이거나 컨테이너가 로그를 남기지 않음)")
+        diagnosis.missing.append("수집된 로그 없음(조회 기간 안에 로그가 없거나 수집 지연)")
     else:
         counts = ", ".join(f"{service} {len(lines)}줄" for service, lines in logs.items() if lines)
-        diagnosis.facts.append(f"최근 15분 로그 수집: {counts}")
+        diagnosis.facts.append(f"로그 수집: {counts}")
         diagnosis.facts.extend(log_signals(logs))
     return diagnosis
 
