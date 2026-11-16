@@ -25,6 +25,7 @@ Claude는 원인을 추측하지 않고 규칙 엔진이 확정한 `진단`(유�
 | `AIOPS_WEBHOOK_TOKEN` | (필수) | Grafana 웹훅 인증 토큰 |
 | `PROMETHEUS_URL` | `http://127.0.0.1:7070` | Prometheus 주소. 웹훅 컨테이너(`slotlock-aiops`)가 Grafana와 같은 도커 네트워크이므로 `http://prometheus:9090` |
 | `HEALTH_URL` | (없음) | 웹훅 컨테이너에서 접근 가능한 `/health` 주소. Prometheus가 api를 수집하는 주소와 같은 `http://192.0.2.3:8000/health`. **설정을 강하게 권장** (죽음과 먹통을 구분) |
+| `LOG_WINDOW_MINUTES` | `120` | 로그 조회 기간(분). 장애 직전의 마지막 로그를 놓치지 않도록 넉넉하게 봅니다 |
 | `LOKI_URL` | (없음) | 팀 서버 Loki 주소 `http://192.0.2.3:3100`. 없으면 로그 없이 진단하고 "확인 못한 것"에 표시 |
 | `DISCORD_WEBHOOK_URL` | (없음) | 결과를 보낼 Discord 웹훅 |
 | `ANTHROPIC_API_KEY` | (없음) | 없으면 Claude 설명은 건너뜀 |
@@ -41,7 +42,7 @@ Claude와 Discord로 보내기 전에 토큰, 비밀번호, API 키, 이메일, 
 
 `docker-compose.yml`의 `loki`, `alloy`가 팀 서버의 **SlotLock 컨테이너 로그만** 수집합니다 (compose 프로젝트가 `slotlock-*`인 컨테이너, 7일 보관). 같은 서버의 다른 스택 로그와 개인 서버의 Loki는 쓰지 않습니다.
 
-- Loki는 `EXPORTER_BIND_IP`(Tailscale IP)의 `:3100`에만 열립니다. 웹훅이 이 주소로 최근 15분 로그(api 30줄, 워커 15줄, db 15줄, redis 10줄)를 조회합니다.
+- Loki는 `EXPORTER_BIND_IP`(Tailscale IP)의 `:3100`에만 열립니다. 웹훅이 이 주소로 서비스별 최근 로그(api 30줄, 워커 15줄, db 15줄, redis 10줄)를 조회합니다. 조회 기간은 기본 2시간(`LOG_WINDOW_MINUTES`)입니다. 보내는 양은 기간이 아니라 줄 수 상한(70줄, 6,000자)이 정하고, 기간은 "최신 줄을 얼마나 거슬러 찾을지"만 정합니다. 각 줄에 UTC 시각을 붙이고 현재 시각도 함께 보내서, Claude가 오래된 줄을 원인으로 단정하지 않게 합니다. api는 `/metrics`·`/health` 접근 로그를 제외합니다.
 - 로그는 Claude로 보내기 전에 민감값을 가리고, 전체 6,000자로 제한합니다. 로그 안의 문장은 지시로 취급하지 않도록 프롬프트에 명시했습니다.
 - 로그의 알려진 패턴(QueuePool 고갈, DB 연결 오류, 메모리 부족, 스택트레이스)은 규칙이 먼저 세어 `근거`에 넣고, 로그 원문은 Claude 설명 단계에서만 사용합니다.
 - 서버가 통째로 죽으면 Loki도 같이 죽으므로 그 경우 로그는 없고 `host_unreachable` 진단만 나갑니다.

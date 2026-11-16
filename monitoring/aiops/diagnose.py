@@ -134,10 +134,10 @@ def classify(
         return diagnosis
     total = sum(len(lines) for lines in logs.values())
     if total == 0:
-        diagnosis.missing.append("최근 15분 로그 없음(수집 지연이거나 컨테이너가 로그를 남기지 않음)")
+        diagnosis.missing.append("수집된 로그 없음(조회 기간 안에 로그가 없거나 수집 지연)")
     else:
         counts = ", ".join(f"{service} {len(lines)}줄" for service, lines in logs.items() if lines)
-        diagnosis.facts.append(f"최근 15분 로그 수집: {counts}")
+        diagnosis.facts.append(f"로그 수집: {counts}")
         diagnosis.facts.extend(log_signals(logs))
     return diagnosis
 
@@ -327,11 +327,21 @@ def _classify(ev: dict[str, float | None], probe: dict, prometheus_ok: bool = Tr
             checks=["docker ps -a --filter name=redis", "docker logs --tail 100 <redis 컨테이너>"],
         )
 
-    if (requests and errors / requests >= 0.05) or (p95 is not None and p95 >= 1.0):
+    # Grafana 알림 기준(5xx 5%, p95 0.5초)과 맞춘다. 기준이 다르면 알림은 왔는데 진단은 '이상 없음'이 된다.
+    if (requests and errors / requests >= 0.05) or (p95 is not None and p95 >= 0.5):
         return Diagnosis(
             "service_degraded", "서버는 살아 있으나 오류율 또는 지연이 높음", "낮음",
             facts=facts, missing=missing_list() + ["오류/지연 원인(로그, 느린 엔드포인트 분석)"],
             checks=["엔드포인트별 5xx/지연 대시보드 확인", "DB 풀 사용률과 느린 쿼리 확인", "docker logs --tail 100 <api 컨테이너>"],
+        )
+
+    # api 는 응답하는데 팀 서버 exporter 지표만 안 들어옴 ("서버 지표 수집 중단" 알림). 서비스 장애는 아니다.
+    if api_up == 1 and (not cadvisor_ok or not node_ok):
+        down = [name for name, ok in (("cAdvisor", cadvisor_ok), ("node-exporter", node_ok)) if not ok]
+        return Diagnosis(
+            "exporter_down", f"{', '.join(down)} 지표 수집 중단 (api 는 응답 중이라 서비스 장애는 아님)", "높음",
+            facts=facts + [f"{name} 지표(up)가 수집되지 않음" for name in down], missing=missing_list(),
+            checks=["팀 서버에서 docker ps 로 cadvisor, node-exporter 컨테이너 상태 확인", "Prometheus Targets 화면에서 해당 타깃 오류 메시지 확인", "수집이 끊긴 동안은 컨테이너·자원 근거가 진단에서 빠짐"],
         )
 
     return Diagnosis(
