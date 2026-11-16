@@ -107,6 +107,27 @@ def test_degraded_latency():
     assert classify(ev(p95_seconds=2.5), OK).kind == "service_degraded"
 
 
+def test_diagnosis_thresholds_match_grafana_alert_rules():
+    # 알림은 p95 0.5초, 5xx 5%에서 울린다. 진단이 더 느슨하면 알림은 왔는데 '이상 없음'이 된다.
+    assert classify(ev(p95_seconds=0.6), OK).kind == "service_degraded"
+    assert classify(ev(p95_seconds=0.4), OK).kind == "healthy"
+    assert classify(ev(requests_5m=100, errors_5m=5), OK).kind == "service_degraded"
+    assert classify(ev(requests_5m=100, errors_5m=4), OK).kind == "healthy"
+
+
+def test_resource_alert_thresholds_are_diagnosed():
+    assert classify(ev(node_mem_avail_ratio=0.08), OK).kind == "resource_exhaustion"
+    assert classify(ev(node_load_per_cpu=2.5), OK).kind == "resource_exhaustion"
+
+
+def test_exporter_down_while_api_up_is_not_a_service_outage():
+    d = classify(ev(cadvisor_up=0), OK)
+    assert (d.kind, d.confidence) == ("exporter_down", "높음")
+    assert "cAdvisor" in d.title and "서비스 장애는 아님" in d.title
+    d = classify(ev(cadvisor_up=0, node_up=0), OK)
+    assert "cAdvisor" in d.title and "node-exporter" in d.title
+
+
 def test_wrong_container_regex_does_not_claim_containers_are_stopped():
     # 컨테이너를 하나도 못 봄 = 정규식 불일치 가능성. 'DB 중지' 같은 단정을 하면 안 된다.
     d = classify(
