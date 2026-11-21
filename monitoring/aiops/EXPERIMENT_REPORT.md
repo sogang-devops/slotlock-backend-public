@@ -19,11 +19,10 @@
 | E-05c | Jenkins 실험 결과 검증 | #40은 복구에 성공했지만 `grep -q`와 `pipefail` 조합의 SIGPIPE 때문에 빌드가 실패로 오판됨. JSON 구조 검증기로 교체하고 Jenkins #41에서 AIOps 테스트 59개 통과 | 수정 성공 | JSON 검증기 유지 |
 | E-05d | worker 자동 복구 최종 검증 | Jenkins #42 성공. `worker_down → remediation=executed → no-show-worker 정상`을 확인했고, Discord 실제 알림에는 롤백 버튼이 표시되지 않음 | 성공 | 운영 자동 복구 허용 목록에 유지 |
 | E-06a | api 자동 복구 1차 시도 | Jenkins #43은 API 중단 전에 Docker BuildKit의 손상된 snapshot 캐시로 이미지 빌드가 실패함. 운영 API 중단·Discord 알림·롤백 버튼은 발생하지 않음 | 인프라 사전 단계 실패 | 해당 snapshot 오류에만 builder 캐시 정리 후 1회 재시도하도록 보강 |
-| E-06b | api 자동 복구 | 실제 장애 재현 전 | 재현 실험 대기 | 실제 복구 성공 전 유지 여부 미정 |
+| E-06b | api 자동 복구 최종 검증 | Jenkins #44 성공. API 중단을 `process_down`으로 높은 확신도로 진단하고 API를 실제 기동한 뒤 `/health` 정상화를 확인함. Discord에는 `셀프힐링: executed`가 전송되고 롤백 버튼은 표시되지 않음 | 성공 | 운영 자동 복구 허용 목록에 유지 |
 
 ## 다음 실험 순서
 
-1. api만 의도적으로 중지해 `process_down → up api → /health 정상`을 확인한다.
-2. 별도 제어된 배포 실패를 만들어, 직전 이미지 보존·Discord 승인·롤백 후 `/health` 성공을 확인한다.
+1. 별도 제어된 배포 실패를 만들어, 직전 이미지 보존·Discord 승인·롤백 후 `/health` 성공을 확인한다.
 
 각 단계는 정상 복구와 로그를 확인한 뒤에만 다음 단계로 진행한다. 실패하거나 안전성을 증명하지 못한 자동화는 비활성화하거나 제거한다.
