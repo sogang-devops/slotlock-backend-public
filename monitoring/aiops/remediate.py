@@ -1,0 +1,134 @@
+"""결정론적 셀프힐링 계획과 제한된 SSH 실행기.
+
+알림·로그·LLM 텍스트는 명령을 만들지 않는다. 진단 유형에서 미리 허용한
+Compose 서비스와 동작만 선택한다.
+"""
+import asyncio
+import json
+import os
+import shlex
+import tempfile
+import time
+from dataclasses import dataclass, asdict
+from pathlib import Path
+
+
+SAFE_ACTIONS = {
+    "hang": ("restart", "api", "api 응답 먹통: api 재시작"),
+    "process_down": ("up", "api", "api 프로세스 중지: api 기동"),
+    "worker_down": ("up", "no-show-worker", "워커 중지: 워커 기동"),
+    "exporter_down": ("up", "cadvisor,node-exporter", "모니터링 exporter 기동"),
+}
+DEPENDENCY_ACTION = ("up", "db,redis", "의존성 컨테이너 기동")
+CONFIDENCE = {"낮음": 0, "중간": 1, "높음": 2}
+
+
+@dataclass
+class Remediation:
+    status: str
+    action: str | None = None
+    service: str | None = None
+    reason: str | None = None
+    output: str | None = None
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def _enabled(name: str, default: bool = False) -> bool:
+    return os.environ.get(name, str(default)).lower() in {"1", "true", "yes", "on"}
+
+
+def choose(diagnosis) -> Remediation:
+    """진단 결과만으로 허용된 복구 계획을 만든다."""
+    minimum = CONFIDENCE.get(os.environ.get("SELF_HEAL_MIN_CONFIDENCE", "중간"), 1)
+    if CONFIDENCE.get(diagnosis.confidence, 0) < minimum:
+        return Remediation("skipped", reason="진단 확신도가 자동 복구 기준보다 낮음")
+
+    selected = SAFE_ACTIONS.get(diagnosis.kind)
+    if diagnosis.kind == "dependency_down" and _enabled("SELF_HEAL_ALLOW_DEPENDENCIES"):
+        selected = DEPENDENCY_ACTION
+    if not selected:
+        return Remediation("skipped", reason="이 장애 유형은 자동 복구 허용 목록에 없음")
+    action, service, reason = selected
+    return Remediation("planned", action, service, reason)
+
+
+class Cooldown:
+    """컨테이너 재시작 루프를 막는 작은 영속 상태 저장소."""
+
+    def __init__(self, path: str | None = None):
+        self.path = Path(path or os.environ.get("SELF_HEAL_STATE_FILE", "/tmp/self-heal-state.json"))
+
+    def allow(self, key: str, now: float | None = None) -> tuple[bool, str | None]:
+        now = now or time.time()
+        cooldown = int(os.environ.get("SELF_HEAL_COOLDOWN_SECONDS", "1800"))
+        maximum = int(os.environ.get("SELF_HEAL_MAX_ATTEMPTS", "2"))
+        try:
+            values = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            values = {}
+        attempts = [stamp for stamp in values.get(key, []) if now - stamp < cooldown]
+        if len(attempts) >= maximum:
+            return False, f"최근 {cooldown // 60}분 내 자동 복구 {len(attempts)}회: 상한 도달"
+        attempts.append(now)
+        values[key] = attempts
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=self.path.parent, delete=False) as handle:
+            json.dump(values, handle)
+            temporary = handle.name
+        Path(temporary).replace(self.path)
+        return True, None
+
+
+async def execute(plan: Remediation, diagnosis) -> Remediation:
+    """SSH transport만 지원한다. 기본값은 항상 dry-run이다."""
+    if plan.status != "planned":
+        return plan
+    if not _enabled("SELF_HEAL_ENABLED") or _enabled("SELF_HEAL_DRY_RUN", True):
+        plan.status = "dry_run"
+        return plan
+
+    if os.environ.get("SELF_HEAL_TRANSPORT") != "ssh":
+        plan.status, plan.reason = "blocked", "SELF_HEAL_TRANSPORT=ssh 설정 필요"
+        return plan
+
+    host, user = os.environ.get("SELF_HEAL_SSH_HOST"), os.environ.get("SELF_HEAL_SSH_USER")
+    key = os.environ.get("SELF_HEAL_SSH_KEY", "/run/secrets/self-heal-ssh")
+    remote_path = os.environ.get("SELF_HEAL_REMOTE_PATH", "/srv/slotlock/slotlock-backend")
+    project = os.environ.get("SELF_HEAL_COMPOSE_PROJECT", "slotlock-backend")
+    if not host or not user or not Path(key).is_file():
+        plan.status, plan.reason = "blocked", "SSH 호스트·사용자·비밀키 설정 필요"
+        return plan
+
+    permitted, reason = Cooldown().allow(f"{diagnosis.kind}:{plan.action}:{plan.service}")
+    if not permitted:
+        plan.status, plan.reason = "blocked", reason
+        return plan
+
+    services = plan.service.split(",")
+    project_arg = shlex.quote(project)
+    remote = " && ".join(
+        f"docker compose -p {project_arg} up -d --no-build {service}" if plan.action == "up"
+        else f"docker compose -p {project_arg} restart {service}"
+        for service in services
+    )
+    command = [
+        "ssh", "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        f"{user}@{host}", f"cd {shlex.quote(remote_path)} && {remote}",
+    ]
+    process = await asyncio.create_subprocess_exec(
+        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+    )
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), timeout=30)
+    except TimeoutError:
+        process.kill()
+        await process.communicate()
+        plan.status, plan.reason = "failed", "복구 SSH 명령 시간 초과"
+        return plan
+    plan.output = output.decode(errors="replace")[-500:]
+    plan.status = "executed" if process.returncode == 0 else "failed"
+    if process.returncode:
+        plan.reason = "복구 SSH 명령 실패"
+    return plan

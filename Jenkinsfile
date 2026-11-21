@@ -10,6 +10,7 @@ pipeline {
         REPO_DIR        = 'slotlock-backend'                  // 배포 서버의 백엔드 전용 디렉터리 (.env, compose 파일만 존재 — 소스 코드 없음)
         COMPOSE_PROJECT = 'slotlock-backend'                  // docker-compose.yml의 name:과 동일. 프론트·gateway와는 slotlock-net 네트워크로 연결
         IMAGE           = 'slotlock-backend-api:latest'       // api / no-show-worker가 공유하는 이미지 (docker-compose.yml image: 필드와 동일)
+        AIOPS_IMAGE     = 'slotlock-aiops:latest'
         LEGACY_PROJECT  = 'devops-team-project'               // 레포 분리 전 백엔드가 떠 있던 compose 프로젝트 (이전 확인용)
 
         CI_PROJECT      = "slotlock-ci-${env.BUILD_NUMBER}"   // Test 단계에서만 쓰는 임시(격리) 스택 이름
@@ -50,9 +51,10 @@ pipeline {
                 sh '''#!/bin/bash
                     set -euo pipefail
 
-                    docker compose -p "$COMPOSE_PROJECT" build api
+                    docker compose -p "$COMPOSE_PROJECT" build api aiops
 
                     docker image inspect "$IMAGE" > /dev/null
+                    docker image inspect "$AIOPS_IMAGE" > /dev/null
                     echo "Built image: $IMAGE"
                 '''
             }
@@ -97,16 +99,19 @@ pipeline {
                         # 2. 이미지 전송 (압축 → SSH → load)
                         docker save "$IMAGE" | gzip | \
                             ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" 'gunzip | docker load'
+                        docker save "$AIOPS_IMAGE" | gzip | \
+                            ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" 'gunzip | docker load'
 
-                        # 3. compose 파일, db 초기화 스크립트, 로그 수집(Loki/Alloy) 설정 전송 (.env는 서버에 있는 것을 그대로 사용)
+                        # 3. compose 파일, AIOps·로그 수집 설정 전송 (.env는 서버에 있는 것을 그대로 사용)
                         # compose가 bind mount 하는 파일은 서버에 반드시 있어야 한다. 없으면 Docker가 빈 디렉터리를 만들어 컨테이너 기동이 실패한다.
                         R="${REMOTE_PATH}/${REPO_DIR}"
-                        ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p '$R/scripts' '$R/monitoring/loki'"
+                        ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p '$R/scripts' '$R/monitoring/loki' '$R/monitoring/aiops'"
                         # 이전 배포 실패로 Docker가 만든 빈 디렉터리가 남아 있으면 제거 (파일이거나 비어 있지 않으면 건드리지 않음)
                         ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" "rmdir '$R/monitoring/loki/loki-config.yaml' '$R/monitoring/loki/alloy-config.alloy' 2>/dev/null || true"
-                        scp $SSH_OPTS docker-compose.yml "${REMOTE_USER}@${REMOTE_HOST}:$R/"
+                        scp $SSH_OPTS docker-compose.yml docker-compose.selfheal.yml Dockerfile.aiops "${REMOTE_USER}@${REMOTE_HOST}:$R/"
                         scp $SSH_OPTS scripts/init-db.sql "${REMOTE_USER}@${REMOTE_HOST}:$R/scripts/"
                         scp $SSH_OPTS monitoring/loki/loki-config.yaml monitoring/loki/alloy-config.alloy "${REMOTE_USER}@${REMOTE_HOST}:$R/monitoring/loki/"
+                        scp $SSH_OPTS monitoring/aiops/webhook.py monitoring/aiops/diagnose.py monitoring/aiops/redact.py monitoring/aiops/remediate.py monitoring/aiops/requirements.txt "${REMOTE_USER}@${REMOTE_HOST}:$R/monitoring/aiops/"
                     '''
                 }
             }
@@ -140,7 +145,8 @@ pipeline {
                         done
 
                         # 빌드 없이 방금 load한 이미지로 기동. 변경이 없는 db/redis는 그대로 두고 api/no-show-worker만 새 이미지로 교체됨
-                        docker compose -p "$COMPOSE_PROJECT" up -d --no-build --pull missing
+                        # AIOps는 기본 dry-run 프로필로만 올린다. Docker socket은 별도 실험 compose 파일 없이는 마운트되지 않는다.
+                        docker compose -p "$COMPOSE_PROJECT" --profile aiops up -d --no-build --pull missing
                         docker compose -p "$COMPOSE_PROJECT" ps
 
                         # 교체되고 남은 이전 이미지 정리

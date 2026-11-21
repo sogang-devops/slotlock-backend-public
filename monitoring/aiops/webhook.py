@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from diagnose import build_queries, classify
 from redact import redact
+from remediate import choose, execute
 
 app = FastAPI()
 HEALTH_URL = os.environ.get("HEALTH_URL", "")  # 예: http://<배포서버>/health (모니터링 서버에서 접근 가능한 주소)
@@ -165,7 +166,7 @@ def trim_logs(logs: dict[str, list[str]], max_chars: int = MAX_LOG_CHARS) -> dic
     return trimmed
 
 
-def render_report(alert_names: str, diagnosis) -> str:
+def render_report(alert_names: str, diagnosis, remediation=None) -> str:
     lines = [
         "**SlotLock 장애 진단**",
         f"알림: {alert_names[:250]}",
@@ -174,6 +175,9 @@ def render_report(alert_names: str, diagnosis) -> str:
     for heading, items in (("근거", diagnosis.facts), ("확인 못한 것", diagnosis.missing), ("다음 확인", diagnosis.checks)):
         if items:
             lines += [f"{heading}:", *[f"- {item}" for item in items]]
+    if remediation:
+        text = remediation.reason or remediation.output or "복구 대상 아님"
+        lines.append(f"셀프힐링: {remediation.status} — {text}")
     return "\n".join(lines)
 
 
@@ -243,7 +247,8 @@ async def webhook(payload: Notification, authorization: str = Header(default="")
         )
         diagnosis = classify(evidence, probe, prometheus_ok, logs)
         names = ", ".join(str(labels.get("alertname", "알림")) for labels in alerts)
-        report = render_report(names, diagnosis)
+        remediation = await execute(choose(diagnosis), diagnosis)
+        report = render_report(names, diagnosis, remediation)
         analysis = await analyze(client, diagnosis, aggregate, logs)
         if len(report) + len(analysis) > 1900:  # Discord 글자 수 한도: 진단 쪽을 줄여 Claude 분석이 잘리지 않게 한다
             report = report[: max(0, 1900 - len(analysis) - 1)] + "…"
@@ -256,4 +261,5 @@ async def webhook(payload: Notification, authorization: str = Header(default="")
         "diagnosis": diagnosis.to_dict(),
         "probe": probe,
         "evidence": evidence,
+        "remediation": remediation.to_dict(),
     }

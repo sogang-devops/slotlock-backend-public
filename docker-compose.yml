@@ -129,12 +129,52 @@ services:
     depends_on:
       - loki
 
+  # 기본값은 진단과 dry-run 알림만 수행한다. 실제 Docker 제어는
+  # docker-compose.selfheal.yml을 명시적으로 함께 사용해야 가능하다.
+  aiops:
+    build:
+      context: .
+      dockerfile: Dockerfile.aiops
+    image: slotlock-aiops:latest
+    restart: unless-stopped
+    profiles: ["aiops"]
+    environment:
+      AIOPS_WEBHOOK_TOKEN: "${AIOPS_WEBHOOK_TOKEN:-}"
+      PROMETHEUS_URL: "${PROMETHEUS_URL:-}"
+      HEALTH_URL: "${HEALTH_URL:-}"
+      LOKI_URL: "${LOKI_URL:-}"
+      DISCORD_WEBHOOK_URL: "${DISCORD_WEBHOOK_URL:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      ANTHROPIC_MODEL: "${ANTHROPIC_MODEL:-claude-haiku-4-5}"
+      API_JOB: "${API_JOB:-slotlock-api}"
+      CADVISOR_JOB: "${CADVISOR_JOB:-cadvisor}"
+      NODE_JOB: "${NODE_JOB:-node}"
+      TEAM_HOST: "${TEAM_HOST:-192.0.2.5}"
+      SELF_HEAL_ENABLED: "${SELF_HEAL_ENABLED:-false}"
+      SELF_HEAL_DRY_RUN: "${SELF_HEAL_DRY_RUN:-true}"
+      SELF_HEAL_MIN_CONFIDENCE: "${SELF_HEAL_MIN_CONFIDENCE:-중간}"
+      SELF_HEAL_COOLDOWN_SECONDS: "${SELF_HEAL_COOLDOWN_SECONDS:-1800}"
+      SELF_HEAL_MAX_ATTEMPTS: "${SELF_HEAL_MAX_ATTEMPTS:-2}"
+      SELF_HEAL_TRANSPORT: "${SELF_HEAL_TRANSPORT:-ssh}"
+      SELF_HEAL_SSH_HOST: "${SELF_HEAL_SSH_HOST:-}"
+      SELF_HEAL_SSH_USER: "${SELF_HEAL_SSH_USER:-}"
+      SELF_HEAL_SSH_KEY: "${SELF_HEAL_SSH_KEY:-/run/secrets/self-heal-ssh}"
+      SELF_HEAL_REMOTE_PATH: "${SELF_HEAL_REMOTE_PATH:-/srv/slotlock/slotlock-backend}"
+      SELF_HEAL_COMPOSE_PROJECT: "${SELF_HEAL_COMPOSE_PROJECT:-slotlock-backend}"
+      SELF_HEAL_ALLOW_DEPENDENCIES: "${SELF_HEAL_ALLOW_DEPENDENCIES:-false}"
+      SELF_HEAL_STATE_FILE: /data/self-heal-state.json
+    ports:
+      - "${AIOPS_BIND_IP:-127.0.0.1}:${AIOPS_PORT:-8088}:8088"
+    volumes:
+      - aiopsdata:/data
+
 volumes:
   pgdata:
     # 레포 분리 전(devops-team-project)에 쌓인 DB 데이터를 그대로 이어서 쓰기 위해 기존 볼륨 이름 유지
     name: devops-team-project_pgdata
   lokidata:
   alloydata:
+  aiopsdata:
 
 # slotlock-gateway·프론트엔드와 공유하는 네트워크. 먼저 생성 필요: docker network create slotlock-net
 networks:

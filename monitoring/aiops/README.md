@@ -47,10 +47,36 @@ Claude와 Discord로 보내기 전에 토큰, 비밀번호, API 키, 이메일, 
 - 로그의 알려진 패턴(QueuePool 고갈, DB 연결 오류, 메모리 부족, 스택트레이스)은 규칙이 먼저 세어 `근거`에 넣고, 로그 원문은 Claude 설명 단계에서만 사용합니다.
 - 서버가 통째로 죽으면 Loki도 같이 죽으므로 그 경우 로그는 없고 `host_unreachable` 진단만 나갑니다.
 
-## 알림 흐름과 복구
+## 알림 흐름과 셀프힐링
 
 - 장애 발생: Grafana 기본 Discord 알림(`[FIRING]`)과 이 웹훅의 진단·AI 분석 메시지가 함께 갑니다.
 - 복구: Grafana 기본 Discord가 `[RESOLVED]`를 보냅니다. 웹훅은 복구 알림을 무시합니다(복구에는 AI 분석이 필요 없음).
+
+`remediate.py`는 LLM·로그·알림 문구가 아니라 규칙 기반 `진단 유형`에서만 고정된 Compose 동작을 선택합니다. 기본값은 **dry-run**이며 Discord에는 실행했을 동작을 표시합니다.
+
+| 진단 유형 | 동작 |
+|---|---|
+| `hang` | api 재시작 |
+| `process_down` | api 기동 |
+| `worker_down` | no-show-worker 기동 |
+| `exporter_down` | cAdvisor/node-exporter 기동 |
+| `dependency_down` | 기본 차단, `SELF_HEAL_ALLOW_DEPENDENCIES=true`일 때만 db/redis 기동 |
+| 자원 고갈·지연 증가·호스트 장애 | 자동 실행 안 함 |
+
+실제 실행에는 아래 설정이 모두 필요합니다. 같은 동작은 기본 30분에 2회로 제한하며, 실패·상한 도달도 Discord에 남깁니다.
+
+```bash
+SELF_HEAL_ENABLED=true
+SELF_HEAL_DRY_RUN=false
+SELF_HEAL_TRANSPORT=ssh
+SELF_HEAL_SSH_HOST=192.0.2.5
+SELF_HEAL_SSH_USER=deploy-user
+SELF_HEAL_SSH_KEY=/run/secrets/self-heal-ssh
+# 필요할 때만 DB/Redis 자동 기동 허용
+SELF_HEAL_ALLOW_DEPENDENCIES=true
+```
+
+웹훅 컨테이너는 기본 Compose 배포에서 Docker socket을 받지 않으므로, 위 SSH 설정 없이 실제 복구가 실행되지 않습니다. `docker-compose.selfheal.yml`은 실제 Docker 제어 실험 전용이며 기본 배포에 포함하지 않습니다.
 
 ## 배포 시 주의
 
