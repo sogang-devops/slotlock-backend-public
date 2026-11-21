@@ -138,13 +138,10 @@ services:
     image: slotlock-aiops:latest
     restart: unless-stopped
     profiles: ["aiops"]
+    # Jenkins가 Secret text 자격증명을 이 파일로 전송한다. 저장소에는 포함하지 않는다.
+    env_file:
+      - .aiops.env
     environment:
-      AIOPS_WEBHOOK_TOKEN: "${AIOPS_WEBHOOK_TOKEN:-}"
-      PROMETHEUS_URL: "${PROMETHEUS_URL:-}"
-      HEALTH_URL: "${HEALTH_URL:-}"
-      LOKI_URL: "${LOKI_URL:-}"
-      DISCORD_WEBHOOK_URL: "${DISCORD_WEBHOOK_URL:-}"
-      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
       ANTHROPIC_MODEL: "${ANTHROPIC_MODEL:-claude-haiku-4-5}"
       API_JOB: "${API_JOB:-slotlock-api}"
       CADVISOR_JOB: "${CADVISOR_JOB:-cadvisor}"
@@ -164,7 +161,7 @@ services:
       SELF_HEAL_ALLOW_DEPENDENCIES: "${SELF_HEAL_ALLOW_DEPENDENCIES:-false}"
       SELF_HEAL_STATE_FILE: /data/self-heal-state.json
     ports:
-      - "${AIOPS_BIND_IP:-127.0.0.1}:${AIOPS_PORT:-8088}:8088"
+      - "${AIOPS_PORT:-8088}:8088"
     volumes:
       - aiopsdata:/data
 
