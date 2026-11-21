@@ -31,6 +31,11 @@ pipeline {
             choices: ['none', 'worker_down', 'api_down'],
             description: '기본값은 실험 안 함. 선택 시 배포 성공 후 허용된 서비스 하나만 중지해 셀프힐링을 검증합니다.'
         )
+        choice(
+            name: 'ROLLBACK_EXPERIMENT',
+            choices: ['none', 'controlled_health_failure'],
+            description: '기본값은 실험 안 함. 통제 실험은 새 배포 직후 API만 중지해 Discord 롤백 승인 흐름을 검증하며, 3분 자동 복구 안전장치를 둡니다.'
+        )
     }
 
     options {
@@ -44,6 +49,16 @@ pipeline {
                 git url: "${REPO_URL}",
                     branch: "${BRANCH_NAME}",
                     credentialsId: 'github-pat'
+            }
+        }
+
+        stage('Validate Parameters') {
+            steps {
+                script {
+                    if (params.AIOPS_EXPERIMENT != 'none' && params.ROLLBACK_EXPERIMENT != 'none') {
+                        error('셀프힐링 실험과 롤백 실험은 동시에 실행할 수 없습니다.')
+                    }
+                }
             }
         }
 
@@ -232,7 +247,7 @@ EOF
                         set -euo pipefail
 
                         ssh -o StrictHostKeyChecking=accept-new "${REMOTE_USER}@${REMOTE_HOST}" \
-                            "REMOTE_PATH='${REMOTE_PATH}' REPO_DIR='${REPO_DIR}' COMPOSE_PROJECT='${COMPOSE_PROJECT}' LEGACY_PROJECT='${LEGACY_PROJECT}' bash -se" <<'ENDSSH'
+                            "REMOTE_PATH='${REMOTE_PATH}' REPO_DIR='${REPO_DIR}' COMPOSE_PROJECT='${COMPOSE_PROJECT}' LEGACY_PROJECT='${LEGACY_PROJECT}' ROLLBACK_EXPERIMENT='${ROLLBACK_EXPERIMENT}' bash -se" <<'ENDSSH'
                         set -euo pipefail
                         cd "$REMOTE_PATH/$REPO_DIR"
 
@@ -264,6 +279,16 @@ EOF
                         docker compose -p "$COMPOSE_PROJECT" logs aiops-ngrok --tail=100 || true
                         # Discord가 endpoint를 검증할 때의 HTTP 상태(401/500 등)도 함께 남긴다.
                         docker compose -p "$COMPOSE_PROJECT" logs aiops --tail=100 || true
+
+                        # 명시적으로 선택한 경우에만 실제 배포 실패를 재현한다. API만 멈추며,
+                        # Discord 승인이 없거나 Jenkins 연결이 끊겨도 3분 뒤 현재 배포를 다시 기동한다.
+                        if [ "${ROLLBACK_EXPERIMENT:-none}" = "controlled_health_failure" ]; then
+                            nohup bash -c "sleep 180; cd '$REMOTE_PATH/$REPO_DIR' && docker compose -p '$COMPOSE_PROJECT' up -d --no-build api no-show-worker" \
+                                >/tmp/slotlock-rollback-watchdog.log 2>&1 </dev/null &
+                            docker compose -p "$COMPOSE_PROJECT" stop api
+                            echo "통제된 배포 헬스 실패 재현: API 중지, 3분 자동 복구 안전장치 활성화" >&2
+                            exit 42
+                        fi
 
                         # 교체되고 남은 이전 이미지 정리
                         docker image prune -f > /dev/null
