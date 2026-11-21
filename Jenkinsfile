@@ -133,9 +133,11 @@ pipeline {
                         sh '''#!/bin/bash
                             set -euo pipefail
                             printf '%s' "$AIOPS_ENV_B64" | base64 -d > .aiops.env
-                            # 실험 전용 설정은 별도 Jenkins Secret text로 유지한다. 기존 Discord·관측
-                            # 비밀값을 다시 입력하거나 저장소에 남기지 않고 승인 계정과 복구 정책만 덧붙인다.
-                            printf '\n%s\n' "$AIOPS_EXPERIMENT_SETTINGS" >> .aiops.env
+                            # Jenkins Secret text 입력은 줄바꿈을 보존하지 않는 UI가 있어 base64 단일 줄로
+                            # 보관하고 여기서만 복원한다. 기존 Discord·관측 비밀값은 건드리지 않는다.
+                            printf '\n' >> .aiops.env
+                            printf '%s' "$AIOPS_EXPERIMENT_SETTINGS" | base64 -d >> .aiops.env
+                            printf '\n' >> .aiops.env
                             # Discord 공개키는 서명 검증에만 쓰이며 비밀값이 아니다.
                             # 기존 설정에 오래된 키가 있어도 중복 해석하지 않도록 제거 후 하나만 쓴다.
                             sed -i '/^DISCORD_APPLICATION_PUBLIC_KEY=/d' .aiops.env
