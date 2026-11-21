@@ -17,11 +17,20 @@ pipeline {
         // Deploy Backend 단계까지 도달해 실제 컨테이너 교체를 시도한 경우에만
         // 실패 알림에 롤백 승인 버튼을 허용한다.
         DEPLOYMENT_CHANGED = 'false'
+        DEPLOYMENT_SUCCEEDED = 'false'
         ROLLBACK_CANDIDATE_AVAILABLE = 'false'
         LEGACY_PROJECT  = 'devops-team-project'               // 레포 분리 전 백엔드가 떠 있던 compose 프로젝트 (이전 확인용)
 
         CI_PROJECT      = "slotlock-ci-${env.BUILD_NUMBER}"   // Test 단계에서만 쓰는 임시(격리) 스택 이름
         CI_FILES        = "-f docker-compose.yml -f docker-compose.ci.yml"
+    }
+
+    parameters {
+        choice(
+            name: 'AIOPS_EXPERIMENT',
+            choices: ['none', 'worker_down', 'api_down'],
+            description: '기본값은 실험 안 함. 선택 시 배포 성공 후 허용된 서비스 하나만 중지해 셀프힐링을 검증합니다.'
+        )
     }
 
     options {
@@ -254,6 +263,20 @@ EOF
 ENDSSH
                     '''
                 }
+                script {
+                    env.DEPLOYMENT_SUCCEEDED = 'true'
+                }
+            }
+        }
+
+        stage('AIOps Experiment') {
+            when {
+                expression { params.AIOPS_EXPERIMENT != 'none' }
+            }
+            steps {
+                script {
+                    runAIOpsExperiment(params.AIOPS_EXPERIMENT)
+                }
             }
         }
     }
@@ -276,7 +299,8 @@ ENDSSH
         failure {
             echo "빌드 실패: #${env.BUILD_NUMBER}"
             script {
-                if (env.DEPLOYMENT_CHANGED == 'true') {
+                // 실험 단계 실패는 이미 성공한 배포의 회귀가 아니므로 롤백 버튼을 보내지 않는다.
+                if (env.DEPLOYMENT_CHANGED == 'true' && env.DEPLOYMENT_SUCCEEDED != 'true') {
                     sendAIOpsDeploymentFailure()
                 }
                 if (env.DEPLOY_NOTIFICATIONS_ENABLED == 'true') {
@@ -289,6 +313,88 @@ ENDSSH
                 if (env.DEPLOY_NOTIFICATIONS_ENABLED == 'true') {
                     sendDiscord('배포 중단', 9807270)
                 }
+            }
+        }
+    }
+}
+
+// 기본 비활성화된 실제 셀프힐링 실험. 허용 목록 밖의 서비스는 절대 조작하지 않는다.
+// 웹훅 처리가 실패하거나 Jenkins가 중단되어도 EXIT trap이 중지한 서비스를 다시 기동한다.
+def runAIOpsExperiment(String scenario) {
+    def experiment = [
+        worker_down: [service: 'no-show-worker', diagnosis: 'worker_down'],
+        api_down: [service: 'api', diagnosis: 'process_down'],
+    ][scenario]
+    if (!experiment) {
+        error("허용되지 않은 AIOps 실험: ${scenario}")
+    }
+
+    sshagent(credentials: ['deploy-key']) {
+        withCredentials([
+            string(credentialsId: 'slotlock-aiops-env-b64', variable: 'AIOPS_ENV_B64')
+        ]) {
+            withEnv([
+                "EXPERIMENT_SCENARIO=${scenario}",
+                "EXPERIMENT_SERVICE=${experiment.service}",
+                "EXPECTED_DIAGNOSIS=${experiment.diagnosis}",
+            ]) {
+                sh '''#!/bin/bash
+                    set -euo pipefail
+                    set +x
+
+                    event_token=$(printf '%s' "$AIOPS_ENV_B64" | base64 -d | sed -n 's/^AIOPS_WEBHOOK_TOKEN=//p' | head -n 1)
+                    if [ -z "$event_token" ]; then
+                        echo "AIOps 실험 중단: 웹훅 토큰 없음" >&2
+                        exit 1
+                    fi
+
+                    SSH_OPTS="-o StrictHostKeyChecking=accept-new"
+                    remote="${REMOTE_USER}@${REMOTE_HOST}"
+                    workdir="${REMOTE_PATH}/${REPO_DIR}"
+
+                    restore_service() {
+                        ssh $SSH_OPTS "$remote" \
+                            "cd '$workdir' && docker compose -p '$COMPOSE_PROJECT' up -d --no-build '$EXPERIMENT_SERVICE'" \
+                            >/dev/null 2>&1 || true
+                    }
+                    trap restore_service EXIT
+
+                    echo "AIOps 실험 시작: $EXPERIMENT_SCENARIO"
+                    ssh $SSH_OPTS "$remote" \
+                        "cd '$workdir' && docker compose -p '$COMPOSE_PROJECT' stop '$EXPERIMENT_SERVICE'"
+
+                    payload=$(printf '{"status":"firing","alerts":[{"status":"firing","labels":{"alertname":"AIOpsExperiment-%s"}}]}' "$EXPERIMENT_SCENARIO")
+                    response=$(curl --fail --silent --show-error --max-time 45 \
+                        -H "Authorization: Bearer $event_token" \
+                        -H 'Content-Type: application/json' \
+                        -d "$payload" \
+                        'http://192.0.2.5:8088/webhook')
+
+                    if ! printf '%s' "$response" | grep -Fq "\"kind\":\"$EXPECTED_DIAGNOSIS\""; then
+                        echo "AIOps 실험 실패: 예상 진단($EXPECTED_DIAGNOSIS)이 아님" >&2
+                        exit 1
+                    fi
+                    if ! printf '%s' "$response" | grep -Fq '\"remediation\":{\"status\":\"executed\"'; then
+                        echo "AIOps 실험 실패: 셀프힐링이 실제 실행되지 않음" >&2
+                        exit 1
+                    fi
+
+                    for i in $(seq 1 20); do
+                        if ssh $SSH_OPTS "$remote" \
+                            "cd '$workdir' && docker compose -p '$COMPOSE_PROJECT' ps --status running --services | grep -qx '$EXPERIMENT_SERVICE'"; then
+                            if [ "$EXPERIMENT_SERVICE" != "api" ] || \
+                               ssh $SSH_OPTS "$remote" 'curl -fsS http://localhost:8000/health >/dev/null'; then
+                                trap - EXIT
+                                echo "AIOps 실험 성공: $EXPERIMENT_SCENARIO 자동 복구 확인"
+                                exit 0
+                            fi
+                        fi
+                        sleep 2
+                    done
+
+                    echo "AIOps 실험 실패: 제한 시간 안에 서비스가 정상화되지 않음" >&2
+                    exit 1
+                '''
             }
         }
     }
