@@ -347,7 +347,9 @@ ENDSSH
             echo "빌드 실패: #${env.BUILD_NUMBER}"
             script {
                 // 실험 단계 실패는 이미 성공한 배포의 회귀가 아니므로 롤백 버튼을 보내지 않는다.
-                if (env.DEPLOYMENT_CHANGED == 'true' && env.DEPLOYMENT_SUCCEEDED != 'true' && deploymentChangeReachedServer()) {
+                // 실패 뒤 단계 내부 상태값은 Jenkins가 초기화할 수 있으므로, 서버에 실제 교체 직전
+                // 기록한 현재 빌드 표식만을 최종 기준으로 삼는다. 사전 단계 실패에는 표식이 없다.
+                if (env.DEPLOYMENT_SUCCEEDED != 'true' && deploymentChangeReachedServer()) {
                     sendAIOpsDeploymentFailure()
                 }
                 if (env.DEPLOY_NOTIFICATIONS_ENABLED == 'true') {
