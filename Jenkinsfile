@@ -126,12 +126,16 @@ pipeline {
                 sshagent(credentials: ['deploy-key']) {
                     withCredentials([
                         string(credentialsId: 'slotlock-aiops-env-b64', variable: 'AIOPS_ENV_B64'),
+                        string(credentialsId: 'slotlock-aiops-experiment-settings', variable: 'AIOPS_EXPERIMENT_SETTINGS'),
                         string(credentialsId: 'slotlock-ngrok-authtoken', variable: 'NGROK_AUTHTOKEN'),
                         sshUserPrivateKey(credentialsId: 'deploy-key', keyFileVariable: 'AIOPS_SSH_KEY'),
                     ]) {
                         sh '''#!/bin/bash
                             set -euo pipefail
                             printf '%s' "$AIOPS_ENV_B64" | base64 -d > .aiops.env
+                            # 실험 전용 설정은 별도 Jenkins Secret text로 유지한다. 기존 Discord·관측
+                            # 비밀값을 다시 입력하거나 저장소에 남기지 않고 승인 계정과 복구 정책만 덧붙인다.
+                            printf '\n%s\n' "$AIOPS_EXPERIMENT_SETTINGS" >> .aiops.env
                             # Discord 공개키는 서명 검증에만 쓰이며 비밀값이 아니다.
                             # 기존 설정에 오래된 키가 있어도 중복 해석하지 않도록 제거 후 하나만 쓴다.
                             sed -i '/^DISCORD_APPLICATION_PUBLIC_KEY=/d' .aiops.env
