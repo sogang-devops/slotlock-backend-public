@@ -97,6 +97,9 @@ pipeline {
                         ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p '${REMOTE_PATH}/${REPO_DIR}'"
 
                         # 2. 이미지 전송 (압축 → SSH → load)
+                        # 롤백 승인 시 쓸 직전 api 이미지를 새 이미지를 받기 전에 보존한다.
+                        ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" \
+                            "docker image inspect '$IMAGE' >/dev/null 2>&1 && docker image tag '$IMAGE' 'slotlock-backend-api:previous' || true"
                         docker save "$IMAGE" | gzip | \
                             ssh $SSH_OPTS "${REMOTE_USER}@${REMOTE_HOST}" 'gunzip | docker load'
                         docker save "$AIOPS_IMAGE" | gzip | \
@@ -118,15 +121,19 @@ pipeline {
                 // AIOps 비밀값(Discord, webhook 토큰, 관측 주소)은 Jenkins Secret text에서만 읽고
                 // 배포 서버의 권한 600 파일로 전송한다. Git 저장소나 콘솔에 노출하지 않는다.
                 sshagent(credentials: ['deploy-key']) {
-                    withCredentials([string(credentialsId: 'slotlock-aiops-env-b64', variable: 'AIOPS_ENV_B64')]) {
+                    withCredentials([
+                        string(credentialsId: 'slotlock-aiops-env-b64', variable: 'AIOPS_ENV_B64'),
+                        sshUserPrivateKey(credentialsId: 'deploy-key', keyFileVariable: 'AIOPS_SSH_KEY'),
+                    ]) {
                         sh '''#!/bin/bash
                             set -euo pipefail
                             printf '%s' "$AIOPS_ENV_B64" | base64 -d > .aiops.env
                             chmod 600 .aiops.env
                             scp -o StrictHostKeyChecking=accept-new .aiops.env "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_PATH}/${REPO_DIR}/.aiops.env"
+                            scp -o StrictHostKeyChecking=accept-new "$AIOPS_SSH_KEY" "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_PATH}/${REPO_DIR}/.aiops-ssh-key"
                             rm -f .aiops.env
                             ssh -o StrictHostKeyChecking=accept-new "${REMOTE_USER}@${REMOTE_HOST}" \
-                                "chmod 600 '${REMOTE_PATH}/${REPO_DIR}/.aiops.env'"
+                                "chmod 600 '${REMOTE_PATH}/${REPO_DIR}/.aiops.env' '${REMOTE_PATH}/${REPO_DIR}/.aiops-ssh-key'"
                         '''
                     }
                 }

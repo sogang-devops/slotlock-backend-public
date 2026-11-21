@@ -78,6 +78,28 @@ SELF_HEAL_ALLOW_DEPENDENCIES=true
 
 웹훅 컨테이너는 기본 Compose 배포에서 Docker socket을 받지 않으므로, 위 SSH 설정 없이 실제 복구가 실행되지 않습니다. `docker-compose.selfheal.yml`은 실제 Docker 제어 실험 전용이며 기본 배포에 포함하지 않습니다. Jenkins는 여러 줄 환경 파일을 Base64 Secret text(`slotlock-aiops-env-b64`)로 보관하고, 배포 중에만 서버의 `.aiops.env`로 복원합니다.
 
+## Claude 분석과 Discord 승인 롤백
+
+`ANTHROPIC_API_KEY`가 설정되면 Discord 진단 뒤에 Claude 분석을 붙입니다. 분석은 "근본 원인 후보"로만 표현하며, 규칙 엔진의 진단·근거보다 강한 결론을 만들지 않습니다.
+
+Discord에서 실제 롤백 버튼을 쓰려면 **incoming webhook만으로는 부족**하고 Discord Application을 만들어 Interactions Endpoint를 아래 주소로 등록해야 합니다.
+
+```text
+http://192.0.2.5:8088/discord/interactions
+```
+
+`.aiops.env`에 아래 값을 넣은 뒤에만 버튼이 나타나고 동작합니다.
+
+```bash
+DISCORD_ROLLBACK_BUTTONS=true
+DISCORD_APPLICATION_PUBLIC_KEY=<Discord Application Public Key>
+DISCORD_ROLLBACK_USER_IDS=<롤백을 허용할 Discord 사용자 ID,쉼표구분>
+SELF_HEAL_ENABLED=true
+SELF_HEAL_DRY_RUN=false
+```
+
+버튼 요청은 Discord Ed25519 서명과 허용 사용자 ID를 모두 검증합니다. 통과하면 Jenkins가 직전 배포 전에 보존한 `slotlock-backend-api:previous` 이미지만 `api`, `no-show-worker`에 다시 적용하고 `/health`를 확인합니다. DB·Redis·볼륨은 롤백 대상이 아닙니다.
+
 ## 배포 시 주의
 
 `webhook.py`는 같은 폴더의 `diagnose.py`, `redact.py`를 import합니다. **세 파일을 함께 배포**해야 합니다(`webhook.py`만 복사하면 시작 시 ImportError).

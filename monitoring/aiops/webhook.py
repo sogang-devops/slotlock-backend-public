@@ -13,12 +13,12 @@ from datetime import datetime, timezone
 from secrets import compare_digest
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 
 from diagnose import build_queries, classify
 from redact import redact
-from remediate import choose, execute
+from remediate import choose, execute, rollback
 
 app = FastAPI()
 HEALTH_URL = os.environ.get("HEALTH_URL", "")  # 예: http://<배포서버>/health (모니터링 서버에서 접근 가능한 주소)
@@ -41,8 +41,9 @@ ROUTES = {
 
 SYSTEM_PROMPT = (
     "너는 SlotLock 운영 보조야. 입력의 '진단'은 규칙 엔진이 지표로 확정한 결과이니 유형을 바꾸거나 반박하지 마. "
-    "한국어 평문 700자 이내로 아래 4줄만 작성해. 표, 이모지, 마크다운 제목은 쓰지 마.\n"
+    "한국어 평문 800자 이내로 아래 5줄만 작성해. 표, 이모지, 마크다운 제목은 쓰지 마.\n"
     "요약: 지금 어떤 상황인지 한 문장\n"
+    "근본 원인 후보: facts와 최근 로그로 가장 가능성 있는 원인을 쓰되, 증거가 부족하면 반드시 '후보'라고 표시하고 단정하지 마\n"
     "근거: 진단의 facts 수치와, 있다면 '최근 로그'에서 원인과 관련된 부분을 짧게 인용해 왜 그렇게 판단했는지\n"
     "권장 조치: 진단의 checks 중에서 지금 상황에 맞는 것을 우선순위대로 1~3개. 사람이 직접 실행하는 조치로만 쓰고, "
     "checks에 없는 명령이나 데이터를 지우거나 고치는 조치는 만들지 마\n"
@@ -217,15 +218,76 @@ async def deliver(client, message: str) -> str:
     if not discord_url:
         return "unconfigured"
     try:
+        payload = {"content": redact(message)[:1900], "allowed_mentions": {"parse": []}}
+        if os.environ.get("DISCORD_ROLLBACK_BUTTONS", "false").lower() == "true":
+            payload["components"] = [{"type": 1, "components": [{
+                "type": 2, "style": 4, "label": "이전 배포로 롤백", "custom_id": "slotlock:rollback",
+            }]}]
         response = await client.post(
             discord_url,
-            json={"content": redact(message)[:1900], "allowed_mentions": {"parse": []}},
+            json=payload,
             timeout=5,
         )
         response.raise_for_status()
     except httpx.HTTPError:
         return "failed"
     return "sent"
+
+
+def valid_discord_signature(body: bytes, timestamp: str, signature: str) -> bool:
+    """Discord Interactions 요청의 Ed25519 서명을 검증한다."""
+    public_key = os.environ.get("DISCORD_APPLICATION_PUBLIC_KEY", "")
+    if not public_key or not timestamp or not signature:
+        return False
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key)).verify(
+            bytes.fromhex(signature), timestamp.encode() + body
+        )
+        return True
+    except (ValueError, InvalidSignature):
+        return False
+
+
+async def interaction_followup(application_id: str, token: str, result) -> None:
+    """승인 클릭 뒤의 실제 롤백 결과를 같은 Discord 대화에 남긴다."""
+    if not application_id or not token:
+        return
+    summary = result.reason or result.output or result.status
+    async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
+        try:
+            await client.post(
+                f"https://discord.com/api/v10/webhooks/{application_id}/{token}",
+                json={"content": f"SlotLock 롤백 결과: {result.status} — {redact(summary)[:1200]}", "allowed_mentions": {"parse": []}},
+            )
+        except httpx.HTTPError:
+            pass
+
+
+@app.post("/discord/interactions")
+async def discord_interactions(request: Request):
+    """Discord Application의 승인 버튼 전용 endpoint."""
+    body = await request.body()
+    if not valid_discord_signature(
+        body, request.headers.get("X-Signature-Timestamp", ""), request.headers.get("X-Signature-Ed25519", "")
+    ):
+        raise HTTPException(status_code=401, detail="Invalid Discord signature")
+    try:
+        interaction = json.loads(body)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    if interaction.get("type") == 1:  # Discord endpoint 검증 ping
+        return {"type": 1}
+    if interaction.get("type") != 3 or interaction.get("data", {}).get("custom_id") != "slotlock:rollback":
+        return {"type": 4, "data": {"content": "지원하지 않는 승인 요청입니다.", "flags": 64}}
+    allowed = {value.strip() for value in os.environ.get("DISCORD_ROLLBACK_USER_IDS", "").split(",") if value.strip()}
+    user_id = str(interaction.get("member", {}).get("user", {}).get("id") or interaction.get("user", {}).get("id") or "")
+    if not allowed or user_id not in allowed:
+        return {"type": 4, "data": {"content": "이 계정에는 롤백 권한이 없습니다.", "flags": 64}}
+    result = await rollback()
+    asyncio.create_task(interaction_followup(str(interaction.get("application_id", "")), str(interaction.get("token", "")), result))
+    return {"type": 4, "data": {"content": f"롤백 요청 처리: {result.status}", "flags": 64}}
 
 
 @app.post("/webhook")

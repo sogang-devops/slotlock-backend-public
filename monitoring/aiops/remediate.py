@@ -19,6 +19,7 @@ SAFE_ACTIONS = {
     "worker_down": ("up", "no-show-worker", "워커 중지: 워커 기동"),
     "exporter_down": ("up", "cadvisor,node-exporter", "모니터링 exporter 기동"),
 }
+ROLLBACK_SERVICE = "api,no-show-worker"
 DEPENDENCY_ACTION = ("up", "db,redis", "의존성 컨테이너 기동")
 CONFIDENCE = {"낮음": 0, "중간": 1, "높음": 2}
 
@@ -131,4 +132,55 @@ async def execute(plan: Remediation, diagnosis) -> Remediation:
     plan.status = "executed" if process.returncode == 0 else "failed"
     if process.returncode:
         plan.reason = "복구 SSH 명령 실패"
+    return plan
+
+
+async def rollback() -> Remediation:
+    """직전 배포 이미지만 복구한다. Discord 승인 경로에서만 호출해야 한다."""
+    plan = Remediation("planned", "rollback", ROLLBACK_SERVICE, "승인된 직전 배포 이미지 복구")
+    if not _enabled("SELF_HEAL_ENABLED") or _enabled("SELF_HEAL_DRY_RUN", True):
+        plan.status = "blocked"
+        plan.reason = "실제 롤백은 SELF_HEAL_ENABLED=true, SELF_HEAL_DRY_RUN=false 필요"
+        return plan
+    if os.environ.get("SELF_HEAL_TRANSPORT") != "ssh":
+        plan.status, plan.reason = "blocked", "SELF_HEAL_TRANSPORT=ssh 설정 필요"
+        return plan
+
+    host, user = os.environ.get("SELF_HEAL_SSH_HOST"), os.environ.get("SELF_HEAL_SSH_USER")
+    key = os.environ.get("SELF_HEAL_SSH_KEY", "/run/secrets/self-heal-ssh")
+    remote_path = os.environ.get("SELF_HEAL_REMOTE_PATH", "/srv/slotlock/slotlock-backend")
+    project = os.environ.get("SELF_HEAL_COMPOSE_PROJECT", "slotlock-backend")
+    if not host or not user or not Path(key).is_file():
+        plan.status, plan.reason = "blocked", "SSH 호스트·사용자·비밀키 설정 필요"
+        return plan
+
+    permitted, reason = Cooldown().allow("approved:rollback")
+    if not permitted:
+        plan.status, plan.reason = "blocked", reason
+        return plan
+    api_image = os.environ.get("SELF_HEAL_API_IMAGE", "slotlock-backend-api:latest")
+    previous_image = os.environ.get("SELF_HEAL_PREVIOUS_API_IMAGE", "slotlock-backend-api:previous")
+    remote = (
+        f"docker image inspect {shlex.quote(previous_image)} >/dev/null && "
+        f"docker image tag {shlex.quote(previous_image)} {shlex.quote(api_image)} && "
+        f"cd {shlex.quote(remote_path)} && "
+        f"docker compose -p {shlex.quote(project)} up -d --no-build --force-recreate api no-show-worker && "
+        "for i in $(seq 1 10); do curl -fsS http://localhost:8000/health >/dev/null && exit 0; sleep 3; done; exit 1"
+    )
+    process = await asyncio.create_subprocess_exec(
+        "ssh", "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        f"{user}@{host}", remote,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), timeout=60)
+    except TimeoutError:
+        process.kill()
+        await process.communicate()
+        plan.status, plan.reason = "failed", "롤백 SSH 명령 시간 초과"
+        return plan
+    plan.output = output.decode(errors="replace")[-500:]
+    plan.status = "executed" if process.returncode == 0 else "failed"
+    if process.returncode:
+        plan.reason = "직전 배포 이미지가 없거나 롤백 후 헬스 체크 실패"
     return plan
