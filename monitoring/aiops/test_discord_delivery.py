@@ -63,7 +63,13 @@ def test_monitoring_delivery_never_gets_rollback_button(monkeypatch):
 
 
 def test_deployment_report_marks_rollback_eligibility():
-    eligible = webhook.DeploymentEvent(status="failed", build_number="42", stage="Deploy Backend", rollback_eligible=True)
+    eligible = webhook.DeploymentEvent(status="failed", build_number="42", stage="Deploy Backend", deployment_changed=True, rollback_eligible=True)
     ineligible = webhook.DeploymentEvent(status="failed", build_number="43", stage="Test", rollback_eligible=False)
     assert "가능" in webhook.render_deployment_report(eligible)
     assert "불가" in webhook.render_deployment_report(ineligible)
+
+
+def test_rollback_needs_actual_deploy_stage_and_change():
+    assert webhook.rollback_allowed(webhook.DeploymentEvent(status="failed", stage="Deploy Backend", deployment_changed=True, rollback_eligible=True))
+    assert not webhook.rollback_allowed(webhook.DeploymentEvent(status="failed", stage="Test", deployment_changed=True, rollback_eligible=True))
+    assert not webhook.rollback_allowed(webhook.DeploymentEvent(status="failed", stage="Deploy Backend", deployment_changed=False, rollback_eligible=True))

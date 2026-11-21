@@ -317,7 +317,7 @@ def sendAIOpsDeploymentFailure() {
                     curl --fail --silent --show-error --max-time 10 \\
                         -H "Authorization: Bearer $event_token" \\
                         -H 'Content-Type: application/json' \\
-                        -d "{\\"status\\":\\"failed\\",\\"job\\":\\"$AIOPS_EVENT_JOB\\",\\"build_number\\":\\"$AIOPS_EVENT_BUILD\\",\\"commit\\":\\"$AIOPS_EVENT_COMMIT\\",\\"stage\\":\\"Deploy Backend\\",\\"rollback_eligible\\":$AIOPS_ROLLBACK_ELIGIBLE}" \\
+                        -d "{\\"status\\":\\"failed\\",\\"job\\":\\"$AIOPS_EVENT_JOB\\",\\"build_number\\":\\"$AIOPS_EVENT_BUILD\\",\\"commit\\":\\"$AIOPS_EVENT_COMMIT\\",\\"stage\\":\\"Deploy Backend\\",\\"deployment_changed\\":true,\\"rollback_eligible\\":$AIOPS_ROLLBACK_ELIGIBLE}" \\
                         'http://192.0.2.5:8088/deployment-event' \\
                         || echo "AIOps 배포 실패 알림 전송에 실패했습니다."
                 '''

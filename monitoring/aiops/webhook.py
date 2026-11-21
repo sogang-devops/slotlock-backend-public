@@ -68,7 +68,22 @@ class DeploymentEvent(BaseModel):
     build_number: str = ""
     commit: str = ""
     stage: str = ""
+    deployment_changed: bool = False
     rollback_eligible: bool = False
+
+
+def rollback_allowed(event: DeploymentEvent) -> bool:
+    """배포 회귀에만 롤백 UI를 노출한다.
+
+    Jenkins가 보내는 candidate 플래그 하나만 신뢰하지 않는다. 실제 컨테이너
+    교체가 시작된 Deploy Backend 단계에서 실패한 이벤트여야 한다.
+    """
+    return (
+        event.status == "failed"
+        and event.stage == "Deploy Backend"
+        and event.deployment_changed
+        and event.rollback_eligible
+    )
 
 
 def scalar(rows) -> float | None:
@@ -295,7 +310,7 @@ async def analyze_deployment(client, event: DeploymentEvent) -> str:
 
 
 def render_deployment_report(event: DeploymentEvent) -> str:
-    rollback = "가능 — 직전 이미지가 보존된 배포 반영 실패" if event.rollback_eligible else "불가 — 코드/테스트/이미지 반영 전 실패 또는 직전 이미지 미확인"
+    rollback = "가능 — 직전 이미지가 보존된 배포 반영 실패" if rollback_allowed(event) else "불가 — 배포 반영 전 실패, 직전 이미지 미확인 또는 롤백 대상 아님"
     lines = [
         "**SlotLock 배포 장애**",
         f"작업: {event.job[:200]} #{event.build_number[:40]}",
@@ -388,8 +403,9 @@ async def deployment_event(event: DeploymentEvent, authorization: str = Header(d
         report = render_deployment_report(event)
         analysis = await analyze_deployment(client, event)
         message = (report + analysis)[:1900]
-        delivery = await deliver(client, message, allow_rollback=event.rollback_eligible)
-    return {"status": "reported", "delivery": delivery, "rollback_eligible": event.rollback_eligible}
+        allowed = rollback_allowed(event)
+        delivery = await deliver(client, message, allow_rollback=allowed)
+    return {"status": "reported", "delivery": delivery, "rollback_eligible": allowed}
 
 
 @app.post("/webhook")
