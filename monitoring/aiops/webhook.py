@@ -387,6 +387,16 @@ async def interaction_followup(application_id: str, token: str, result) -> None:
             pass
 
 
+async def rollback_and_followup(application_id: str, token: str) -> None:
+    """Discord 응답 제한과 실제 롤백 시간을 분리한다.
+
+    컴포넌트 클릭은 약 3초 안에 승인해야 하므로, endpoint에서는 먼저 deferred
+    응답을 반환하고 실제 롤백·헬스 체크는 이 백그라운드 작업에서 수행한다.
+    """
+    result = await rollback()
+    await interaction_followup(application_id, token, result)
+
+
 @app.post("/discord/interactions")
 async def discord_interactions(request: Request):
     """Discord Application의 승인 버튼 전용 endpoint."""
@@ -407,9 +417,12 @@ async def discord_interactions(request: Request):
     user_id = str(interaction.get("member", {}).get("user", {}).get("id") or interaction.get("user", {}).get("id") or "")
     if not allowed or user_id not in allowed:
         return {"type": 4, "data": {"content": "이 계정에는 롤백 권한이 없습니다.", "flags": 64}}
-    result = await rollback()
-    asyncio.create_task(interaction_followup(str(interaction.get("application_id", "")), str(interaction.get("token", "")), result))
-    return {"type": 4, "data": {"content": f"롤백 요청 처리: {result.status}", "flags": 64}}
+    asyncio.create_task(rollback_and_followup(
+        str(interaction.get("application_id", "")), str(interaction.get("token", ""))
+    ))
+    # 실제 롤백은 최대 60초가 걸린다. 즉시 deferred ephemeral 응답을 반환해
+    # Discord의 3초 제한을 지키고, 완료 결과는 interaction follow-up으로 전송한다.
+    return {"type": 5, "data": {"flags": 64}}
 
 
 @app.post("/deployment-event")
