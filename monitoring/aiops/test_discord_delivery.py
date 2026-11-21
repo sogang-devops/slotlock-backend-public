@@ -1,0 +1,48 @@
+"""Discord 전송 경로 테스트. 실행: cd monitoring/aiops && pytest"""
+import asyncio
+
+import httpx
+
+import webhook
+
+
+def run_delivery(monkeypatch, handler):
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.com/api/webhooks/test/token")
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await webhook.deliver(client, "test alert")
+
+    return asyncio.run(go())
+
+
+def test_default_delivery_uses_existing_incoming_webhook(monkeypatch):
+    monkeypatch.delenv("DISCORD_ROLLBACK_BUTTONS", raising=False)
+    monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(204)
+
+    assert run_delivery(monkeypatch, handler) == "sent"
+    assert len(calls) == 1 and calls[0].method == "POST"
+    assert "/webhooks/" in str(calls[0].url)
+
+
+def test_rollback_button_uses_application_bot_message(monkeypatch):
+    monkeypatch.setenv("DISCORD_ROLLBACK_BUTTONS", "true")
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-bot-token")
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, json={"channel_id": "123"})
+        return httpx.Response(200, json={"id": "message"})
+
+    assert run_delivery(monkeypatch, handler) == "sent"
+    assert [request.method for request in calls] == ["GET", "POST"]
+    assert str(calls[1].url).endswith("/channels/123/messages")
+    assert calls[1].headers["Authorization"] == "Bot test-bot-token"
+    assert b"slotlock:rollback" in calls[1].content

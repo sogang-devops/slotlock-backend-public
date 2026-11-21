@@ -94,9 +94,12 @@ https://endpoint-13.invalid/discord/interactions
 DISCORD_ROLLBACK_BUTTONS=true
 DISCORD_APPLICATION_PUBLIC_KEY=<Discord Application Public Key>
 DISCORD_ROLLBACK_USER_IDS=<롤백을 허용할 Discord 사용자 ID,쉼표구분>
+DISCORD_BOT_TOKEN=<set-locally>
 SELF_HEAL_ENABLED=true
 SELF_HEAL_DRY_RUN=false
 ```
+
+버튼은 같은 Discord Application의 봇 메시지로 보냅니다. 봇을 대상 서버에 `bot`과 `applications.commands` scope로 초대하고, `DISCORD_BOT_TOKEN`은 Jenkins Secret text `slotlock-discord-bot-token`으로만 저장합니다. 버튼을 끄거나 봇 토큰이 없으면 기존 incoming webhook 알림 방식으로 동작합니다.
 
 버튼 요청은 Discord Ed25519 서명과 허용 사용자 ID를 모두 검증합니다. 통과하면 Jenkins가 직전 배포 전에 보존한 `slotlock-backend-api:previous` 이미지만 `api`, `no-show-worker`에 다시 적용하고 `/health`를 확인합니다. DB·Redis·볼륨은 롤백 대상이 아닙니다.
 

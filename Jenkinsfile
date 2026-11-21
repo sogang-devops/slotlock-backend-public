@@ -127,6 +127,7 @@ pipeline {
                     withCredentials([
                         string(credentialsId: 'slotlock-aiops-env-b64', variable: 'AIOPS_ENV_B64'),
                         string(credentialsId: 'slotlock-aiops-experiment-settings', variable: 'AIOPS_EXPERIMENT_SETTINGS'),
+                        string(credentialsId: 'slotlock-discord-bot-token', variable: 'DISCORD_BOT_TOKEN'),
                         string(credentialsId: 'slotlock-ngrok-authtoken', variable: 'NGROK_AUTHTOKEN'),
                         sshUserPrivateKey(credentialsId: 'deploy-key', keyFileVariable: 'AIOPS_SSH_KEY'),
                     ]) {
@@ -138,6 +139,9 @@ pipeline {
                             printf '\n' >> .aiops.env
                             printf '%s' "$AIOPS_EXPERIMENT_SETTINGS" | base64 -d >> .aiops.env
                             printf '\n' >> .aiops.env
+                            # 승인 버튼은 Discord Application 봇 메시지에만 붙인다.
+                            # 토큰은 Jenkins Secret text에서만 읽고, 권한 600 환경 파일에만 기록한다.
+                            printf '%s\n' "DISCORD_BOT_TOKEN=$DISCORD_BOT_TOKEN" >> .aiops.env
                             # Discord 공개키는 서명 검증에만 쓰이며 비밀값이 아니다.
                             # 기존 설정에 오래된 키가 있어도 중복 해석하지 않도록 제거 후 하나만 쓴다.
                             sed -i '/^DISCORD_APPLICATION_PUBLIC_KEY=/d' .aiops.env

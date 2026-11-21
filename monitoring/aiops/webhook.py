@@ -221,17 +221,29 @@ async def deliver(client, message: str) -> str:
         return "unconfigured"
     try:
         payload = {"content": redact(message)[:1900], "allowed_mentions": {"parse": []}}
-        if os.environ.get("DISCORD_ROLLBACK_BUTTONS", "false").lower() == "true":
+        buttons_enabled = os.environ.get("DISCORD_ROLLBACK_BUTTONS", "false").lower() == "true"
+        bot_token = os.environ.get("DISCORD_BOT_TOKEN", "")
+        # Incoming webhook messages cannot own an application component interaction.
+        # When rollback approval is enabled, use the application's bot instead.
+        if buttons_enabled and bot_token:
             payload["components"] = [{"type": 1, "components": [{
                 "type": 2, "style": 4, "label": "이전 배포로 롤백", "custom_id": "slotlock:rollback",
             }]}]
-        response = await client.post(
-            discord_url,
-            json=payload,
-            timeout=5,
-        )
+            webhook = await client.get(discord_url, timeout=5)
+            webhook.raise_for_status()
+            channel_id = str(webhook.json().get("channel_id", ""))
+            if not channel_id:
+                return "failed"
+            response = await client.post(
+                f"https://discord.com/api/v10/channels/{channel_id}/messages",
+                headers={"Authorization": f"Bot {bot_token}"},
+                json=payload,
+                timeout=5,
+            )
+        else:
+            response = await client.post(discord_url, json=payload, timeout=5)
         response.raise_for_status()
-    except httpx.HTTPError:
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return "failed"
     return "sent"
 
