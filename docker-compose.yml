@@ -166,21 +166,17 @@ services:
       - aiopsdata:/data
       - ./.aiops-ssh-key:/run/secrets/self-heal-ssh:ro
 
-  # Discord Interactions는 신뢰할 수 있는 HTTPS endpoint만 허용한다.
-  # 기존 gateway(80)는 건드리지 않고, TLS-ALPN 인증으로 443만 사용한다.
-  aiops-https:
-    image: caddy:2.8-alpine
+  # ngrok은 서버에서 바깥으로 연결하므로 학교망의 공인 443 인바운드 개방이 필요 없다.
+  # `.ngrok.yml`은 Jenkins Secret text로 배포되며 저장소에는 포함하지 않는다.
+  aiops-ngrok:
+    image: ngrok/ngrok:3-alpine
     restart: unless-stopped
     profiles: ["aiops"]
     depends_on:
       - aiops
-    ports:
-      - "443:443"
-      - "443:443/udp"
+    command: ["start", "--all", "--config", "/etc/ngrok.yml"]
     volumes:
-      - ./monitoring/aiops/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddydata:/data
-      - caddyconfig:/config
+      - ./.ngrok.yml:/etc/ngrok.yml:ro
 
 volumes:
   pgdata:
@@ -189,8 +185,6 @@ volumes:
   lokidata:
   alloydata:
   aiopsdata:
-  caddydata:
-  caddyconfig:
 
 # slotlock-gateway·프론트엔드와 공유하는 네트워크. 먼저 생성 필요: docker network create slotlock-net
 networks:

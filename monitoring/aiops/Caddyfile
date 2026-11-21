@@ -1,8 +1,0 @@
-# sslip.io는 IP 주소를 DNS 이름으로 제공한다. Caddy는 443/TCP TLS-ALPN-01로
-# 공개 인증서를 자동 발급·갱신하므로 기존 80 포트 gateway와 충돌하지 않는다.
-endpoint-6.invalid {
-    @discord_interactions path /discord/interactions
-    reverse_proxy @discord_interactions aiops:8088
-
-    respond "SlotLock AIOps HTTPS endpoint" 404
-}

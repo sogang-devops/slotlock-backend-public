@@ -114,7 +114,7 @@ pipeline {
                         scp $SSH_OPTS docker-compose.yml docker-compose.selfheal.yml Dockerfile.aiops "${REMOTE_USER}@${REMOTE_HOST}:$R/"
                         scp $SSH_OPTS scripts/init-db.sql "${REMOTE_USER}@${REMOTE_HOST}:$R/scripts/"
                         scp $SSH_OPTS monitoring/loki/loki-config.yaml monitoring/loki/alloy-config.alloy "${REMOTE_USER}@${REMOTE_HOST}:$R/monitoring/loki/"
-                        scp $SSH_OPTS monitoring/aiops/webhook.py monitoring/aiops/diagnose.py monitoring/aiops/redact.py monitoring/aiops/remediate.py monitoring/aiops/requirements.txt monitoring/aiops/Caddyfile "${REMOTE_USER}@${REMOTE_HOST}:$R/monitoring/aiops/"
+                        scp $SSH_OPTS monitoring/aiops/webhook.py monitoring/aiops/diagnose.py monitoring/aiops/redact.py monitoring/aiops/remediate.py monitoring/aiops/requirements.txt "${REMOTE_USER}@${REMOTE_HOST}:$R/monitoring/aiops/"
 
                     '''
                 }
@@ -123,17 +123,32 @@ pipeline {
                 sshagent(credentials: ['deploy-key']) {
                     withCredentials([
                         string(credentialsId: 'slotlock-aiops-env-b64', variable: 'AIOPS_ENV_B64'),
+                        string(credentialsId: 'slotlock-ngrok-authtoken', variable: 'NGROK_AUTHTOKEN'),
                         sshUserPrivateKey(credentialsId: 'deploy-key', keyFileVariable: 'AIOPS_SSH_KEY'),
                     ]) {
                         sh '''#!/bin/bash
                             set -euo pipefail
                             printf '%s' "$AIOPS_ENV_B64" | base64 -d > .aiops.env
+                            # Discord 공개키는 서명 검증에만 쓰이며 비밀값이 아니다.
+                            printf '%s\n' 'DISCORD_APPLICATION_PUBLIC_KEY=f78a2d188a90e25dc923433958654f822833f4924948822f3e8f740cacc9eb4e' >> .aiops.env
+                            cat > .ngrok.yml <<EOF
+version: "3"
+agent:
+  authtoken: $NGROK_AUTHTOKEN
+tunnels:
+  discord-interactions:
+    proto: http
+    addr: aiops:8088
+    domain: endpoint-13.invalid
+EOF
                             chmod 600 .aiops.env
+                            chmod 600 .ngrok.yml
                             scp -o StrictHostKeyChecking=accept-new .aiops.env "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_PATH}/${REPO_DIR}/.aiops.env"
+                            scp -o StrictHostKeyChecking=accept-new .ngrok.yml "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_PATH}/${REPO_DIR}/.ngrok.yml"
                             scp -o StrictHostKeyChecking=accept-new "$AIOPS_SSH_KEY" "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_PATH}/${REPO_DIR}/.aiops-ssh-key"
-                            rm -f .aiops.env
+                            rm -f .aiops.env .ngrok.yml
                             ssh -o StrictHostKeyChecking=accept-new "${REMOTE_USER}@${REMOTE_HOST}" \
-                                "chmod 600 '${REMOTE_PATH}/${REPO_DIR}/.aiops.env' '${REMOTE_PATH}/${REPO_DIR}/.aiops-ssh-key'"
+                                "chmod 600 '${REMOTE_PATH}/${REPO_DIR}/.aiops.env' '${REMOTE_PATH}/${REPO_DIR}/.ngrok.yml' '${REMOTE_PATH}/${REPO_DIR}/.aiops-ssh-key'"
                         '''
                     }
                 }
@@ -167,6 +182,9 @@ pipeline {
                             fi
                         done
 
+                        # 이전 HTTPS 직접 노출 실험 컨테이너는 ngrok 전환 시에만 제거한다.
+                        docker compose -p "$COMPOSE_PROJECT" rm -sf aiops-https 2>/dev/null || true
+
                         # 빌드 없이 방금 load한 이미지로 기동. 변경이 없는 db/redis는 그대로 두고 api/no-show-worker만 새 이미지로 교체됨
                         # AIOps는 기본 dry-run 프로필로만 올린다. Docker socket은 별도 실험 compose 파일 없이는 마운트되지 않는다.
                         docker compose -p "$COMPOSE_PROJECT" --profile aiops up -d --no-build --pull missing
@@ -196,7 +214,7 @@ ENDSSH
         always {
             sh 'docker compose -p "$CI_PROJECT" $CI_FILES down -v || true'
             // Jenkins 서버 워크스페이스에 비밀값이 남지 않도록 .env 삭제
-            sh 'rm -f .env'
+            sh 'rm -f .env .aiops.env .ngrok.yml'
             sh 'docker image prune -f || true'
         }
         success {

@@ -82,10 +82,10 @@ SELF_HEAL_ALLOW_DEPENDENCIES=true
 
 `ANTHROPIC_API_KEY`가 설정되면 Discord 진단 뒤에 Claude 분석을 붙입니다. 분석은 "근본 원인 후보"로만 표현하며, 규칙 엔진의 진단·근거보다 강한 결론을 만들지 않습니다.
 
-Discord에서 실제 롤백 버튼을 쓰려면 **incoming webhook만으로는 부족**하고 Discord Application을 만들어 Interactions Endpoint를 아래 주소로 등록해야 합니다.
+Discord에서 실제 롤백 버튼을 쓰려면 **incoming webhook만으로는 부족**하고 Discord Application을 만들어 Interactions Endpoint를 아래 ngrok HTTPS 주소로 등록해야 합니다. ngrok은 서버가 외부로 연결하는 방식이라 학교망에서 공인 443 포트를 열 필요가 없습니다.
 
 ```text
-https://endpoint-6.invalid/discord/interactions
+https://endpoint-13.invalid/discord/interactions
 ```
 
 `.aiops.env`에 아래 값을 넣은 뒤에만 버튼이 나타나고 동작합니다.
