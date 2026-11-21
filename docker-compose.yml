@@ -150,18 +150,9 @@ services:
       CADVISOR_JOB: "${CADVISOR_JOB:-cadvisor}"
       NODE_JOB: "${NODE_JOB:-node}"
       TEAM_HOST: "${TEAM_HOST:-192.0.2.5}"
-      SELF_HEAL_ENABLED: "${SELF_HEAL_ENABLED:-false}"
-      SELF_HEAL_DRY_RUN: "${SELF_HEAL_DRY_RUN:-true}"
-      SELF_HEAL_MIN_CONFIDENCE: "${SELF_HEAL_MIN_CONFIDENCE:-중간}"
-      SELF_HEAL_COOLDOWN_SECONDS: "${SELF_HEAL_COOLDOWN_SECONDS:-1800}"
-      SELF_HEAL_MAX_ATTEMPTS: "${SELF_HEAL_MAX_ATTEMPTS:-2}"
-      SELF_HEAL_TRANSPORT: "${SELF_HEAL_TRANSPORT:-ssh}"
-      SELF_HEAL_SSH_HOST: "${SELF_HEAL_SSH_HOST:-}"
-      SELF_HEAL_SSH_USER: "${SELF_HEAL_SSH_USER:-}"
-      SELF_HEAL_SSH_KEY: "${SELF_HEAL_SSH_KEY:-/run/secrets/self-heal-ssh}"
-      SELF_HEAL_REMOTE_PATH: "${SELF_HEAL_REMOTE_PATH:-/srv/slotlock/slotlock-backend}"
-      SELF_HEAL_COMPOSE_PROJECT: "${SELF_HEAL_COMPOSE_PROJECT:-slotlock-backend}"
-      SELF_HEAL_ALLOW_DEPENDENCIES: "${SELF_HEAL_ALLOW_DEPENDENCIES:-false}"
+      # SELF_HEAL_*은 .aiops.env에서만 읽는다. 여기에서 Compose 보간 기본값을
+      # 선언하면 env_file의 실제 실험 설정까지 빈 값/기본값으로 덮어쓴다.
+      # 값이 없을 때의 안전한 기본값은 remediate.py가 제공한다(비활성 + dry-run).
       SELF_HEAL_STATE_FILE: /data/self-heal-state.json
     ports:
       - "${AIOPS_PORT:-8088}:8088"
