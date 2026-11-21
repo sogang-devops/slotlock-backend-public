@@ -189,6 +189,9 @@ EOF
                         # AIOps는 기본 dry-run 프로필로만 올린다. Docker socket은 별도 실험 compose 파일 없이는 마운트되지 않는다.
                         docker compose -p "$COMPOSE_PROJECT" --profile aiops up -d --no-build --pull missing
                         docker compose -p "$COMPOSE_PROJECT" ps
+                        # 터널 장애 시 외부 주소가 offline으로만 보이므로, 비밀값을 출력하지 않는
+                        # ngrok 상태 로그를 남겨 원인을 즉시 확인할 수 있게 한다.
+                        docker compose -p "$COMPOSE_PROJECT" logs aiops-ngrok --tail=100 || true
 
                         # 교체되고 남은 이전 이미지 정리
                         docker image prune -f > /dev/null
