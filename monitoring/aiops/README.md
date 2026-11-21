@@ -85,7 +85,7 @@ SELF_HEAL_ALLOW_DEPENDENCIES=true
 Discord에서 실제 롤백 버튼을 쓰려면 **incoming webhook만으로는 부족**하고 Discord Application을 만들어 Interactions Endpoint를 아래 주소로 등록해야 합니다.
 
 ```text
-http://192.0.2.5:8088/discord/interactions
+https://endpoint-6.invalid/discord/interactions
 ```
 
 `.aiops.env`에 아래 값을 넣은 뒤에만 버튼이 나타나고 동작합니다.

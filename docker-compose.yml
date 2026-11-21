@@ -166,6 +166,22 @@ services:
       - aiopsdata:/data
       - ./.aiops-ssh-key:/run/secrets/self-heal-ssh:ro
 
+  # Discord Interactions는 신뢰할 수 있는 HTTPS endpoint만 허용한다.
+  # 기존 gateway(80)는 건드리지 않고, TLS-ALPN 인증으로 443만 사용한다.
+  aiops-https:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    profiles: ["aiops"]
+    depends_on:
+      - aiops
+    ports:
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./monitoring/aiops/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+
 volumes:
   pgdata:
     # 레포 분리 전(devops-team-project)에 쌓인 DB 데이터를 그대로 이어서 쓰기 위해 기존 볼륨 이름 유지
@@ -173,6 +189,8 @@ volumes:
   lokidata:
   alloydata:
   aiopsdata:
+  caddydata:
+  caddyconfig:
 
 # slotlock-gateway·프론트엔드와 공유하는 네트워크. 먼저 생성 필요: docker network create slotlock-net
 networks:
