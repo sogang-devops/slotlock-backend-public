@@ -172,6 +172,9 @@ services:
     image: ngrok/ngrok:3-alpine
     restart: unless-stopped
     profiles: ["aiops"]
+    # .ngrok.yml은 authtoken을 포함하므로 호스트에서 600으로 유지한다.
+    # 이미지의 기본 일반 사용자는 읽을 수 없으므로, 읽기 전용 마운트 안에서만 root로 실행한다.
+    user: "0:0"
     depends_on:
       - aiops
     command: ["start", "--all", "--config", "/etc/ngrok.yml"]
