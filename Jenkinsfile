@@ -377,7 +377,8 @@ def deploymentChangeReachedServer() {
                 returnStatus: true,
                 script: '''#!/bin/bash
                     ssh -o StrictHostKeyChecking=accept-new "${REMOTE_USER}@${REMOTE_HOST}" \
-                        "marker='${REMOTE_PATH}/${REPO_DIR}/.deployment-change-build'; if [ \"\$(cat \"\$marker\" 2>/dev/null)\" = '${BUILD_NUMBER}' ]; then rm -f \"\$marker\"; exit 0; fi; exit 1"
+                        'marker="$1"; expected="$2"; actual=$(cat "$marker" 2>/dev/null || true); if [ "$actual" = "$expected" ]; then rm -f "$marker"; exit 0; fi; exit 1' \
+                        sh "${REMOTE_PATH}/${REPO_DIR}/.deployment-change-build" "${BUILD_NUMBER}"
                 '''
             )
         }
