@@ -135,7 +135,7 @@ pipeline {
                         scp $SSH_OPTS docker-compose.yml docker-compose.selfheal.yml Dockerfile.aiops "${REMOTE_USER}@${REMOTE_HOST}:$R/"
                         scp $SSH_OPTS scripts/init-db.sql "${REMOTE_USER}@${REMOTE_HOST}:$R/scripts/"
                         scp $SSH_OPTS monitoring/loki/loki-config.yaml monitoring/loki/alloy-config.alloy "${REMOTE_USER}@${REMOTE_HOST}:$R/monitoring/loki/"
-                        scp $SSH_OPTS monitoring/aiops/webhook.py monitoring/aiops/diagnose.py monitoring/aiops/redact.py monitoring/aiops/remediate.py monitoring/aiops/requirements.txt "${REMOTE_USER}@${REMOTE_HOST}:$R/monitoring/aiops/"
+                        scp $SSH_OPTS monitoring/aiops/webhook.py monitoring/aiops/diagnose.py monitoring/aiops/redact.py monitoring/aiops/remediate.py monitoring/aiops/runtime_state.py monitoring/aiops/requirements.txt "${REMOTE_USER}@${REMOTE_HOST}:$R/monitoring/aiops/"
 
                     '''
                 }

@@ -150,6 +150,10 @@ services:
       CADVISOR_JOB: "${CADVISOR_JOB:-cadvisor}"
       NODE_JOB: "${NODE_JOB:-node}"
       TEAM_HOST: "${TEAM_HOST:-192.0.2.5}"
+      # AIOps와 api/loki는 같은 Compose 네트워크에 있으므로 외부 방화벽이나
+      # Tailscale 경로에 의존하지 않고 내부 서비스 이름으로 점검한다.
+      HEALTH_URL: "http://api:8000/health"
+      LOKI_URL: "http://loki:3100"
       # SELF_HEAL_*은 .aiops.env에서만 읽는다. 여기에서 Compose 보간 기본값을
       # 선언하면 env_file의 실제 실험 설정까지 빈 값/기본값으로 덮어쓴다.
       # 값이 없을 때의 안전한 기본값은 remediate.py가 제공한다(비활성 + dry-run).

@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from diagnose import build_queries, classify
 from redact import redact
 from remediate import choose, execute, rollback
+from runtime_state import collect_runtime_state
 
 app = FastAPI()
 logger = logging.getLogger("slotlock.aiops")
@@ -422,10 +423,10 @@ async def webhook(payload: Notification, authorization: str = Header(default="")
         return {"status": "ignored"}
 
     async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
-        (evidence, aggregate, prometheus_ok), probe, logs = await asyncio.gather(
-            collect(client, prometheus), probe_health(HEALTH_URL), fetch_logs(client)
+        (evidence, aggregate, prometheus_ok), probe, logs, runtime = await asyncio.gather(
+            collect(client, prometheus), probe_health(HEALTH_URL), fetch_logs(client), collect_runtime_state()
         )
-        diagnosis = classify(evidence, probe, prometheus_ok, logs)
+        diagnosis = classify(evidence, probe, prometheus_ok, logs, runtime)
         names = ", ".join(str(labels.get("alertname", "알림")) for labels in alerts)
         remediation = await execute(choose(diagnosis), diagnosis)
         report = render_report(names, diagnosis, remediation)
@@ -442,5 +443,6 @@ async def webhook(payload: Notification, authorization: str = Header(default="")
         "diagnosis": diagnosis.to_dict(),
         "probe": probe,
         "evidence": evidence,
+        "runtime": runtime,
         "remediation": remediation.to_dict(),
     }

@@ -143,6 +143,20 @@ def test_never_claims_log_based_cause_without_logs():
     assert any("Loki" in m for m in d.missing)
 
 
+def test_runtime_state_finds_worker_when_prometheus_is_unreachable():
+    runtime = {"api": True, "no-show-worker": False, "db": True, "redis": True, "cadvisor": True, "node-exporter": True}
+    result = classify({}, {"status": "ok"}, prometheus_ok=False, runtime=runtime)
+    assert result.kind == "worker_down"
+    assert result.confidence == "높음"
+
+
+def test_runtime_state_does_not_restart_services_for_monitoring_only_failure():
+    runtime = {"api": True, "no-show-worker": True, "db": True, "redis": True, "cadvisor": True, "node-exporter": True}
+    result = classify({}, {"status": "ok"}, prometheus_ok=False, runtime=runtime)
+    assert result.kind == "monitoring_unreachable"
+    assert result.confidence == "낮음"
+
+
 @pytest.mark.parametrize(
     "secret",
     [

@@ -122,12 +122,13 @@ def classify(
     probe: dict,
     prometheus_ok: bool = True,
     logs: dict[str, list[str]] | None = None,
+    runtime: dict[str, bool] | None = None,
 ) -> Diagnosis:
     """지표/탐침으로 장애 유형을 확정하고, 로그가 있으면 로그 신호를 근거에 덧붙인다.
 
     logs: None 이면 로그를 못 가져온 것(미연동/조회 실패), {} 이거나 빈 목록이면 가져왔지만 로그가 없는 것.
     """
-    diagnosis = _classify(ev, probe, prometheus_ok)
+    diagnosis = _classify(ev, probe, prometheus_ok, runtime)
     diagnosis.missing = [m for m in diagnosis.missing if m != LOKI_MISSING]
     if logs is None:
         diagnosis.missing.append("에러 로그(Loki 미연동 또는 조회 실패)")
@@ -142,11 +143,25 @@ def classify(
     return diagnosis
 
 
-def _classify(ev: dict[str, float | None], probe: dict, prometheus_ok: bool = True) -> Diagnosis:
+def _classify(ev: dict[str, float | None], probe: dict, prometheus_ok: bool = True, runtime: dict[str, bool] | None = None) -> Diagnosis:
     status = probe.get("status", "skipped")
     probe_fact = PROBE_TEXT.get(status, status)
 
     if not prometheus_ok:
+        if runtime is not None:
+            facts = [probe_fact, "배포 서버 Compose 상태를 SSH로 직접 확인"]
+            if runtime.get("api") is False:
+                return Diagnosis("process_down", "api 컨테이너가 중지되었거나 삭제됨", "높음", facts=facts + ["api 서비스 실행 중이 아님"], checks=DOCKER_CHECKS)
+            if runtime.get("api") and status == "read_timeout":
+                return Diagnosis("hang", "api 먹통 (프로세스는 살아 있으나 응답 없음)", "중간", facts=facts + ["api 서비스는 실행 중"], checks=["api 로그와 DB 연결 상태 확인", "응답이 계속 없으면 api 재시작"])
+            if runtime.get("db") is False or runtime.get("redis") is False:
+                down = [name for name in ("db", "redis") if runtime.get(name) is False]
+                return Diagnosis("dependency_down", f"{', '.join(down)} 서비스 중지", "높음", facts=facts + [f"실행 중이 아닌 서비스: {', '.join(down)}"], checks=["중지 서비스의 종료 코드와 로그 확인"])
+            if runtime.get("api") and runtime.get("no-show-worker") is False:
+                return Diagnosis("worker_down", "노쇼 워커가 중지됨 (api 는 정상)", "높음", facts=facts + ["no-show-worker 서비스 실행 중이 아님"], checks=["워커 종료 코드와 로그 확인", "no-show-worker 기동"])
+            exporters = [name for name in ("cadvisor", "node-exporter") if runtime.get(name) is False]
+            if runtime.get("api") and exporters:
+                return Diagnosis("exporter_down", f"{', '.join(exporters)} 중지 (api 서비스는 실행 중)", "높음", facts=facts + [f"실행 중이 아닌 exporter: {', '.join(exporters)}"], checks=["exporter 종료 코드와 로그 확인", "중지 exporter 기동"])
         return Diagnosis(
             "monitoring_unreachable",
             "모니터링 서버(Prometheus) 조회 불가",
