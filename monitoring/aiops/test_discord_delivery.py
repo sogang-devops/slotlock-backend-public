@@ -41,7 +41,7 @@ def test_rollback_button_uses_application_bot_message(monkeypatch):
             return httpx.Response(200, json={"channel_id": "123"})
         return httpx.Response(200, json={"id": "message"})
 
-    assert run_delivery(monkeypatch, handler) == "sent"
+    assert run_delivery(monkeypatch, handler, allow_rollback=True) == "sent"
     assert [request.method for request in calls] == ["GET", "POST"]
     assert str(calls[1].url).endswith("/channels/123/messages")
     assert calls[1].headers["Authorization"] == "Bot test-bot-token"
