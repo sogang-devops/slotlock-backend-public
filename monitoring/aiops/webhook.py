@@ -6,6 +6,7 @@ Claude 호출이 실패해도 규칙 기반 진단은 항상 전달된다.
 """
 import asyncio
 import json
+import logging
 import math
 import os
 import time
@@ -21,6 +22,7 @@ from redact import redact
 from remediate import choose, execute, rollback
 
 app = FastAPI()
+logger = logging.getLogger("slotlock.aiops")
 HEALTH_URL = os.environ.get("HEALTH_URL", "")  # 예: http://<배포서버>/health (모니터링 서버에서 접근 가능한 주소)
 LOKI_URL = os.environ.get("LOKI_URL", "")  # 팀 서버 Loki. 예: http://192.0.2.3:3100 (없으면 로그 없이 진단)
 LOG_LINES = {"api": 30, "no-show-worker": 15, "db": 15, "redis": 10}  # 서비스별로 가져올 최근 로그 줄 수
@@ -247,6 +249,12 @@ def valid_discord_signature(body: bytes, timestamp: str, signature: str) -> bool
         )
         return True
     except (ValueError, InvalidSignature):
+        # 서명·본문 자체는 로그에 남기지 않는다. 길이만 기록해 프록시에서 헤더가
+        # 유실됐는지와 키 형식 문제를 구분한다.
+        logger.warning(
+            "Discord signature rejected: public_key_chars=%d timestamp_chars=%d signature_chars=%d body_bytes=%d",
+            len(public_key), len(timestamp), len(signature), len(body),
+        )
         return False
 
 
