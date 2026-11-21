@@ -67,7 +67,25 @@ pipeline {
                 sh '''#!/bin/bash
                     set -euo pipefail
 
-                    docker compose -p "$COMPOSE_PROJECT" build api aiops
+                    build_log=$(mktemp)
+                    cleanup_build_log() { rm -f "$build_log"; }
+                    trap cleanup_build_log EXIT
+
+                    if ! docker compose -p "$COMPOSE_PROJECT" build api aiops 2>&1 | tee "$build_log"; then
+                        # Docker BuildKit의 로컬 snapshot 메타데이터가 깨진 경우에만
+                        # 빌드 캐시를 지우고 한 번 재시도한다. 이미지/컨테이너/볼륨은 건드리지 않는다.
+                        if grep -Eq 'failed to prepare extraction snapshot|parent snapshot .* does not exist' "$build_log"; then
+                            echo "Docker build cache corruption detected; pruning builder cache and retrying once"
+                            docker builder prune -af
+                            : > "$build_log"
+                            docker compose -p "$COMPOSE_PROJECT" build api aiops
+                        else
+                            exit 1
+                        fi
+                    fi
+
+                    trap - EXIT
+                    cleanup_build_log
 
                     docker image inspect "$IMAGE" > /dev/null
                     docker image inspect "$AIOPS_IMAGE" > /dev/null

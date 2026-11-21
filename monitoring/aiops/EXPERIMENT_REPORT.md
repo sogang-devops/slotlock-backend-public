@@ -18,7 +18,8 @@
 | E-05b | worker 자동 복구 2차 | Jenkins #40에서 `worker_down`을 높은 확신도로 진단하고 `up no-show-worker`를 실제 실행함. Discord의 `셀프힐링: executed`와 워커 재기동을 확인함 | 기능 성공 | 유지 |
 | E-05c | Jenkins 실험 결과 검증 | #40은 복구에 성공했지만 `grep -q`와 `pipefail` 조합의 SIGPIPE 때문에 빌드가 실패로 오판됨. JSON 구조 검증기로 교체하고 Jenkins #41에서 AIOps 테스트 59개 통과 | 수정 성공 | JSON 검증기 유지 |
 | E-05d | worker 자동 복구 최종 검증 | Jenkins #42 성공. `worker_down → remediation=executed → no-show-worker 정상`을 확인했고, Discord 실제 알림에는 롤백 버튼이 표시되지 않음 | 성공 | 운영 자동 복구 허용 목록에 유지 |
-| E-06 | api 자동 복구 | 아직 실제 장애 재현 전 | 재현 실험 대기 | 실제 복구 성공 전 유지 여부 미정 |
+| E-06a | api 자동 복구 1차 시도 | Jenkins #43은 API 중단 전에 Docker BuildKit의 손상된 snapshot 캐시로 이미지 빌드가 실패함. 운영 API 중단·Discord 알림·롤백 버튼은 발생하지 않음 | 인프라 사전 단계 실패 | 해당 snapshot 오류에만 builder 캐시 정리 후 1회 재시도하도록 보강 |
+| E-06b | api 자동 복구 | 실제 장애 재현 전 | 재현 실험 대기 | 실제 복구 성공 전 유지 여부 미정 |
 
 ## 다음 실험 순서
 
