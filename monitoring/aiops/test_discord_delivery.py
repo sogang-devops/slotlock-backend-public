@@ -1,9 +1,11 @@
 """Discord 전송 경로 테스트. 실행: cd monitoring/aiops && pytest"""
 import asyncio
+from types import SimpleNamespace
 
 import httpx
 
 import webhook
+from remediate import Remediation
 
 
 def run_delivery(monkeypatch, handler, allow_rollback=False):
@@ -73,3 +75,27 @@ def test_rollback_needs_actual_deploy_stage_and_change():
     assert webhook.rollback_allowed(webhook.DeploymentEvent(status="failed", stage="Deploy Backend", deployment_changed=True, rollback_eligible=True))
     assert not webhook.rollback_allowed(webhook.DeploymentEvent(status="failed", stage="Test", deployment_changed=True, rollback_eligible=True))
     assert not webhook.rollback_allowed(webhook.DeploymentEvent(status="failed", stage="Deploy Backend", deployment_changed=False, rollback_eligible=True))
+
+
+def test_self_healing_report_shows_action_target_and_verification():
+    diagnosis = SimpleNamespace(
+        title="api 컨테이너가 중지되었거나 삭제됨",
+        confidence="높음",
+        facts=["api 서비스 실행 중이 아님"],
+        missing=[],
+        checks=["종료 코드와 로그 확인"],
+    )
+    remediation = Remediation(
+        status="executed",
+        action="up",
+        service="api",
+        reason="api 프로세스 중지: api 기동",
+        verification="/health 정상 응답 확인",
+    )
+
+    report = webhook.render_report("AIOpsExperiment-api_down", diagnosis, remediation)
+
+    assert "✅ 복구 완료" in report
+    assert "실행 작업: **서비스 기동**" in report
+    assert "대상: `api`" in report
+    assert "복구 검증: **/health 정상 응답 확인**" in report

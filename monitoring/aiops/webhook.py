@@ -197,16 +197,37 @@ def trim_logs(logs: dict[str, list[str]], max_chars: int = MAX_LOG_CHARS) -> dic
 
 def render_report(alert_names: str, diagnosis, remediation=None) -> str:
     lines = [
-        "**SlotLock 장애 진단**",
-        f"알림: {alert_names[:250]}",
-        f"유형: {diagnosis.title} (확신도 {diagnosis.confidence})",
+        "**🚨 SlotLock 장애 감지**",
+        f"> `{alert_names[:250]}`",
+        "",
+        "**판단**",
+        f"- {diagnosis.title}",
+        f"- 진단 확신도: **{diagnosis.confidence}**",
     ]
-    for heading, items in (("근거", diagnosis.facts), ("확인 못한 것", diagnosis.missing), ("다음 확인", diagnosis.checks)):
+    for heading, items in (("감지 근거", diagnosis.facts), ("확인하지 못한 항목", diagnosis.missing)):
         if items:
-            lines += [f"{heading}:", *[f"- {item}" for item in items]]
+            lines += ["", f"**{heading}**", *[f"- {item}" for item in items]]
     if remediation:
-        text = remediation.reason or remediation.output or "복구 대상 아님"
-        lines.append(f"셀프힐링: {remediation.status} — {text}")
+        status = {
+            "executed": "✅ 복구 완료",
+            "planned": "🟡 복구 예정",
+            "dry_run": "🧪 모의 실행",
+            "skipped": "⏭️ 자동 복구 생략",
+            "blocked": "⛔ 자동 복구 차단",
+            "failed": "❌ 자동 복구 실패",
+        }.get(remediation.status, remediation.status)
+        lines += ["", "**자동 복구**", f"- 결과: **{status}**"]
+        if remediation.action:
+            action = "서비스 기동" if remediation.action == "up" else "서비스 재시작" if remediation.action == "restart" else remediation.action
+            lines.append(f"- 실행 작업: **{action}**")
+        if remediation.service:
+            lines.append(f"- 대상: `{remediation.service}`")
+        if remediation.verification:
+            lines.append(f"- 복구 검증: **{remediation.verification}**")
+        if remediation.reason:
+            lines.append(f"- 설명: {remediation.reason}")
+    if diagnosis.checks:
+        lines += ["", "**추가 확인 사항**", *[f"- {item}" for item in diagnosis.checks]]
     return "\n".join(lines)
 
 

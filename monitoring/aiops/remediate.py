@@ -33,6 +33,7 @@ class Remediation:
     service: str | None = None
     reason: str | None = None
     output: str | None = None
+    verification: str | None = None
 
     def to_dict(self):
         return asdict(self)
@@ -111,17 +112,28 @@ async def execute(plan: Remediation, diagnosis) -> Remediation:
 
     services = plan.service.split(",")
     project_arg = shlex.quote(project)
-    remote = " && ".join(
+    actions = " && ".join(
         f"docker compose -p {project_arg} up -d --no-build {service}" if plan.action == "up"
         else f"docker compose -p {project_arg} restart {service}"
         for service in services
     )
-    command = [*ssh_command(key), f"{user}@{host}", f"cd {shlex.quote(remote_path)} && {remote}"]
+    if "api" in services:
+        verify = "for i in $(seq 1 10); do curl -fsS http://localhost:8000/health >/dev/null && exit 0; sleep 3; done; exit 1"
+        success_verification = "/health 정상 응답 확인"
+    else:
+        checks = " && ".join(
+            f"docker compose -p {project_arg} ps --status running --services | grep -Fx -- {shlex.quote(service)} >/dev/null"
+            for service in services
+        )
+        verify = checks
+        success_verification = f"Compose 실행 상태 확인: {', '.join(services)}"
+    remote = f"cd {shlex.quote(remote_path)} && {actions} && {verify}"
+    command = [*ssh_command(key), f"{user}@{host}", remote]
     process = await asyncio.create_subprocess_exec(
         *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
     )
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), timeout=30)
+        output, _ = await asyncio.wait_for(process.communicate(), timeout=45)
     except TimeoutError:
         process.kill()
         await process.communicate()
@@ -130,7 +142,10 @@ async def execute(plan: Remediation, diagnosis) -> Remediation:
     plan.output = output.decode(errors="replace")[-500:]
     plan.status = "executed" if process.returncode == 0 else "failed"
     if process.returncode:
-        plan.reason = "복구 SSH 명령 실패"
+        plan.reason = "복구 명령 실행 또는 사후 상태 검증 실패"
+        plan.verification = "정상화 확인 실패"
+    else:
+        plan.verification = success_verification
     return plan
 
 
