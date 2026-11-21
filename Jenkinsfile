@@ -370,14 +370,15 @@ def runAIOpsExperiment(String scenario) {
                         -d "$payload" \
                         'http://192.0.2.5:8088/webhook')
 
-                    if ! printf '%s' "$response" | grep -Fq "\"kind\":\"$EXPECTED_DIAGNOSIS\""; then
-                        echo "AIOps 실험 실패: 예상 진단($EXPECTED_DIAGNOSIS)이 아님" >&2
+                    # grep -q 파이프는 pipefail 환경에서 앞쪽 printf가 SIGPIPE를 받아
+                    # 일치한 응답도 실패로 오판할 수 있다. 이미지 안의 검증기로 JSON을 구조적으로 확인한다.
+                    if ! validation=$(docker run --rm -i --entrypoint python \
+                        slotlock-aiops:latest /app/validate_experiment.py "$EXPECTED_DIAGNOSIS" \
+                        <<<"$response"); then
+                        echo "AIOps 실험 검증 실패: $validation" >&2
                         exit 1
                     fi
-                    if ! printf '%s' "$response" | grep -Fq '\"remediation\":{\"status\":\"executed\"'; then
-                        echo "AIOps 실험 실패: 셀프힐링이 실제 실행되지 않음" >&2
-                        exit 1
-                    fi
+                    echo "AIOps 응답 검증: $validation"
 
                     for i in $(seq 1 20); do
                         if ssh $SSH_OPTS "$remote" \
