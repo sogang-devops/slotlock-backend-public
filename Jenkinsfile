@@ -189,6 +189,7 @@ pipeline {
                         string(credentialsId: 'slotlock-aiops-experiment-settings', variable: 'AIOPS_EXPERIMENT_SETTINGS'),
                         string(credentialsId: 'slotlock-discord-deploy', variable: 'DISCORD_WEBHOOK_URL'),
                         string(credentialsId: 'slotlock-discord-bot-token', variable: 'DISCORD_BOT_TOKEN'),
+                        string(credentialsId: 'slotlock-anthropic-api-key', variable: 'ANTHROPIC_API_KEY'),
                         string(credentialsId: 'slotlock-ngrok-authtoken', variable: 'NGROK_AUTHTOKEN'),
                         sshUserPrivateKey(credentialsId: 'deploy-key', keyFileVariable: 'AIOPS_SSH_KEY'),
                     ]) {
@@ -211,6 +212,10 @@ pipeline {
                             # 기존 설정에 오래된 키가 있어도 중복 해석하지 않도록 제거 후 하나만 쓴다.
                             sed -i '/^DISCORD_APPLICATION_PUBLIC_KEY=/d' .aiops.env
                             printf '%s\n' 'DISCORD_APPLICATION_PUBLIC_KEY=f78a2d188a90e25dc923433958654f822833f4924948822f3e8f740cacc9eb4e' >> .aiops.env
+                            # Claude API 키도 Jenkins Secret text에서만 주입한다.
+                            # 기존 base64 설정에 값이 있어도 중복되지 않도록 마지막 값을 하나로 고정한다.
+                            sed -i '/^ANTHROPIC_API_KEY=/d' .aiops.env
+                            printf '%s\n' "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY" >> .aiops.env
                             cat > .ngrok.yml <<EOF
 version: "3"
 agent:
@@ -481,6 +486,16 @@ def runAIOpsExperiment(String scenario) {
 // 테스트/체크아웃 실패에는 롤백 버튼을 만들지 않는다.
 def sendAIOpsDeploymentFailure() {
     try {
+        // 실패한 단계에서 설정한 env 값은 Declarative post 진입 시 초기화될 수 있다.
+        // 이미 deploymentChangeReachedServer()가 현재 빌드 표식을 검증한 뒤에만 이 함수가
+        // 호출되므로, 여기서는 서버에 직전 이미지가 실제 존재하는지를 다시 확인한다.
+        def rollbackCandidateAvailable = false
+        sshagent(credentials: ['deploy-key']) {
+            rollbackCandidateAvailable = sh(
+                returnStatus: true,
+                script: "ssh -o StrictHostKeyChecking=accept-new ${REMOTE_USER}@${REMOTE_HOST} \"docker image inspect 'slotlock-backend-api:previous' >/dev/null 2>&1\""
+            ) == 0
+        }
         withCredentials([
             string(credentialsId: 'slotlock-aiops-env-b64', variable: 'AIOPS_ENV_B64')
         ]) {
@@ -488,7 +503,7 @@ def sendAIOpsDeploymentFailure() {
                 "AIOPS_EVENT_JOB=${env.JOB_NAME}",
                 "AIOPS_EVENT_BUILD=${env.BUILD_NUMBER}",
                 "AIOPS_EVENT_COMMIT=${env.GIT_COMMIT ?: ''}",
-                "AIOPS_ROLLBACK_ELIGIBLE=${env.ROLLBACK_CANDIDATE_AVAILABLE == 'true' ? 'true' : 'false'}"
+                "AIOPS_ROLLBACK_ELIGIBLE=${rollbackCandidateAvailable ? 'true' : 'false'}"
             ]) {
                 sh '''#!/bin/bash
                     set +x
