@@ -76,7 +76,7 @@ SELF_HEAL_SSH_KEY=/run/secrets/self-heal-ssh
 SELF_HEAL_ALLOW_DEPENDENCIES=true
 ```
 
-웹훅 컨테이너는 기본 Compose 배포에서 Docker socket을 받지 않으므로, 위 SSH 설정 없이 실제 복구가 실행되지 않습니다. `docker-compose.selfheal.yml`은 실제 Docker 제어 실험 전용이며 기본 배포에 포함하지 않습니다.
+웹훅 컨테이너는 기본 Compose 배포에서 Docker socket을 받지 않으므로, 위 SSH 설정 없이 실제 복구가 실행되지 않습니다. `docker-compose.selfheal.yml`은 실제 Docker 제어 실험 전용이며 기본 배포에 포함하지 않습니다. Jenkins는 여러 줄 환경 파일을 Base64 Secret text(`slotlock-aiops-env-b64`)로 보관하고, 배포 중에만 서버의 `.aiops.env`로 복원합니다.
 
 ## 배포 시 주의
 

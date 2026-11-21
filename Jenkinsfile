@@ -115,10 +115,10 @@ pipeline {
 
                         # AIOps 비밀값(Discord, webhook 토큰, 관측 주소)은 Jenkins Secret text에서만 읽고
                         # 배포 서버의 권한 600 파일로 전송한다. Git 저장소나 콘솔에 노출하지 않는다.
-                        withCredentials([string(credentialsId: 'slotlock-aiops-env', variable: 'AIOPS_ENV')]) {
-                            writeFile file: '.aiops.env', text: env.AIOPS_ENV
+                        withCredentials([string(credentialsId: 'slotlock-aiops-env-b64', variable: 'AIOPS_ENV_B64')]) {
                             sh '''#!/bin/bash
                                 set -euo pipefail
+                                printf '%s' "$AIOPS_ENV_B64" | base64 -d > .aiops.env
                                 chmod 600 .aiops.env
                                 scp -o StrictHostKeyChecking=accept-new .aiops.env "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_PATH}/${REPO_DIR}/.aiops.env"
                                 rm -f .aiops.env
