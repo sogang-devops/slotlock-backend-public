@@ -240,6 +240,12 @@ def valid_discord_signature(body: bytes, timestamp: str, signature: str) -> bool
     """Discord Interactions 요청의 Ed25519 서명을 검증한다."""
     public_key = os.environ.get("DISCORD_APPLICATION_PUBLIC_KEY", "")
     if not public_key or not timestamp or not signature:
+        # 민감한 원문은 기록하지 않고, 어떤 입력이 전달되지 않았는지만 남긴다.
+        # Discord·ngrok·환경 변수 중 어느 구간을 점검할지 구분하기 위한 진단이다.
+        logger.warning(
+            "Discord signature input missing: public_key_chars=%d timestamp_chars=%d signature_chars=%d body_bytes=%d",
+            len(public_key), len(timestamp), len(signature), len(body),
+        )
         return False
     try:
         from cryptography.exceptions import InvalidSignature
