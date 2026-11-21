@@ -14,6 +14,10 @@ pipeline {
         // 반복 배포 중 채널 소음을 막기 위해 Jenkins 배포 결과 알림은 일시 중지한다.
         // AIOps의 장애 진단 알림(DISCORD_WEBHOOK_URL)은 이 설정과 별개로 동작한다.
         DEPLOY_NOTIFICATIONS_ENABLED = 'false'
+        // Deploy Backend 단계까지 도달해 실제 컨테이너 교체를 시도한 경우에만
+        // 실패 알림에 롤백 승인 버튼을 허용한다.
+        DEPLOYMENT_CHANGED = 'false'
+        ROLLBACK_CANDIDATE_AVAILABLE = 'false'
         LEGACY_PROJECT  = 'devops-team-project'               // 레포 분리 전 백엔드가 떠 있던 compose 프로젝트 (이전 확인용)
 
         CI_PROJECT      = "slotlock-ci-${env.BUILD_NUMBER}"   // Test 단계에서만 쓰는 임시(격리) 스택 이름
@@ -84,6 +88,20 @@ pipeline {
                     docker compose -p "$CI_PROJECT" --env-file .env $CI_FILES exec -T api sh -c '
                         pip install --no-cache-dir python-dotenv &&
                         TEST_DATABASE_URL="${DATABASE_URL%/slotlock}/slotlock_test" pytest -v
+                    '
+                '''
+            }
+        }
+
+        stage('Test AIOps Rules') {
+            steps {
+                // AIOps 컨테이너와 같은 Python 3.12 환경에서 알림·롤백 분기 규칙을 검증한다.
+                // pytest는 운영 이미지에 넣지 않고 CI 컨테이너 실행 때만 설치한다.
+                sh '''#!/bin/bash
+                    set -euo pipefail
+                    docker run --rm --entrypoint sh "$AIOPS_IMAGE" -c '
+                        pip install --no-cache-dir "pytest==8.3.4"
+                        pytest -q
                     '
                 '''
             }
@@ -172,6 +190,16 @@ EOF
 
         stage('Deploy Backend') {
             steps {
+                script {
+                    env.DEPLOYMENT_CHANGED = 'true'
+                    sshagent(credentials: ['deploy-key']) {
+                        def candidateStatus = sh(
+                            returnStatus: true,
+                            script: "ssh -o StrictHostKeyChecking=accept-new ${REMOTE_USER}@${REMOTE_HOST} \"docker image inspect 'slotlock-backend-api:previous' >/dev/null 2>&1\""
+                        )
+                        env.ROLLBACK_CANDIDATE_AVAILABLE = candidateStatus == 0 ? 'true' : 'false'
+                    }
+                }
                 sshagent(credentials: ['deploy-key']) {
                     sh '''#!/bin/bash
                         set -euo pipefail
@@ -248,6 +276,9 @@ ENDSSH
         failure {
             echo "빌드 실패: #${env.BUILD_NUMBER}"
             script {
+                if (env.DEPLOYMENT_CHANGED == 'true') {
+                    sendAIOpsDeploymentFailure()
+                }
                 if (env.DEPLOY_NOTIFICATIONS_ENABLED == 'true') {
                     sendDiscord('배포 실패', 15158332)
                 }
@@ -260,6 +291,40 @@ ENDSSH
                 }
             }
         }
+    }
+}
+
+// Jenkins의 실제 배포 반영 실패만 AIOps에 전달한다.
+// 테스트/체크아웃 실패에는 롤백 버튼을 만들지 않는다.
+def sendAIOpsDeploymentFailure() {
+    try {
+        withCredentials([
+            string(credentialsId: 'slotlock-aiops-env-b64', variable: 'AIOPS_ENV_B64')
+        ]) {
+            withEnv([
+                "AIOPS_EVENT_JOB=${env.JOB_NAME}",
+                "AIOPS_EVENT_BUILD=${env.BUILD_NUMBER}",
+                "AIOPS_EVENT_COMMIT=${env.GIT_COMMIT ?: ''}",
+                "AIOPS_ROLLBACK_ELIGIBLE=${env.ROLLBACK_CANDIDATE_AVAILABLE == 'true' ? 'true' : 'false'}"
+            ]) {
+                sh '''#!/bin/bash
+                    set +x
+                    event_token=$(printf '%s' "$AIOPS_ENV_B64" | base64 -d | sed -n 's/^AIOPS_WEBHOOK_TOKEN=//p' | head -n 1)
+                    if [ -z "$event_token" ]; then
+                        echo "AIOps 배포 실패 알림을 건너뜁니다: 토큰 없음"
+                        exit 0
+                    fi
+                    curl --fail --silent --show-error --max-time 10 \\
+                        -H "Authorization: Bearer $event_token" \\
+                        -H 'Content-Type: application/json' \\
+                        -d "{\\"status\\":\\"failed\\",\\"job\\":\\"$AIOPS_EVENT_JOB\\",\\"build_number\\":\\"$AIOPS_EVENT_BUILD\\",\\"commit\\":\\"$AIOPS_EVENT_COMMIT\\",\\"stage\\":\\"Deploy Backend\\",\\"rollback_eligible\\":$AIOPS_ROLLBACK_ELIGIBLE}" \\
+                        'http://192.0.2.5:8088/deployment-event' \\
+                        || echo "AIOps 배포 실패 알림 전송에 실패했습니다."
+                '''
+            }
+        }
+    } catch (err) {
+        echo "AIOps 배포 실패 알림을 건너뜁니다: ${err.getMessage()}"
     }
 }
 

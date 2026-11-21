@@ -101,6 +101,8 @@ SELF_HEAL_DRY_RUN=false
 
 버튼은 같은 Discord Application의 봇 메시지로 보냅니다. 봇을 대상 서버에 `bot`과 `applications.commands` scope로 초대하고, `DISCORD_BOT_TOKEN`은 Jenkins Secret text `slotlock-discord-bot-token`으로만 저장합니다. 버튼을 끄거나 봇 토큰이 없으면 기존 incoming webhook 알림 방식으로 동작합니다.
 
+롤백 버튼은 **Jenkins의 Deploy Backend 단계에서 실제 컨테이너 교체를 시도한 뒤 배포가 실패하고, 직전 이미지가 서버에 실제로 보관된 경우에만** 전송됩니다. 일반 Grafana 장애 알림은 배포 회귀인지 증명할 수 없으므로 셀프힐링 결과와 점검 절차만 보냅니다.
+
 버튼 요청은 Discord Ed25519 서명과 허용 사용자 ID를 모두 검증합니다. 통과하면 Jenkins가 직전 배포 전에 보존한 `slotlock-backend-api:previous` 이미지를 `api`, `no-show-worker`에 적용하고 `/health`를 확인합니다. 검증에 실패하면 방금 실행 중이던 이미지를 자동으로 다시 적용합니다. DB·Redis·볼륨은 롤백 대상이 아닙니다.
 
 ## 배포 시 주의

@@ -6,12 +6,12 @@ import httpx
 import webhook
 
 
-def run_delivery(monkeypatch, handler):
+def run_delivery(monkeypatch, handler, allow_rollback=False):
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.com/api/webhooks/test/token")
 
     async def go():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await webhook.deliver(client, "test alert")
+            return await webhook.deliver(client, "test alert", allow_rollback=allow_rollback)
 
     return asyncio.run(go())
 
@@ -25,7 +25,7 @@ def test_default_delivery_uses_existing_incoming_webhook(monkeypatch):
         calls.append(request)
         return httpx.Response(204)
 
-    assert run_delivery(monkeypatch, handler) == "sent"
+    assert run_delivery(monkeypatch, handler, allow_rollback=True) == "sent"
     assert len(calls) == 1 and calls[0].method == "POST"
     assert "/webhooks/" in str(calls[0].url)
 
@@ -46,3 +46,24 @@ def test_rollback_button_uses_application_bot_message(monkeypatch):
     assert str(calls[1].url).endswith("/channels/123/messages")
     assert calls[1].headers["Authorization"] == "Bot test-bot-token"
     assert b"slotlock:rollback" in calls[1].content
+
+
+def test_monitoring_delivery_never_gets_rollback_button(monkeypatch):
+    monkeypatch.setenv("DISCORD_ROLLBACK_BUTTONS", "true")
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-bot-token")
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(204)
+
+    assert run_delivery(monkeypatch, handler, allow_rollback=False) == "sent"
+    assert len(calls) == 1 and calls[0].method == "POST"
+    assert b"slotlock:rollback" not in calls[0].content
+
+
+def test_deployment_report_marks_rollback_eligibility():
+    eligible = webhook.DeploymentEvent(status="failed", build_number="42", stage="Deploy Backend", rollback_eligible=True)
+    ineligible = webhook.DeploymentEvent(status="failed", build_number="43", stage="Test", rollback_eligible=False)
+    assert "가능" in webhook.render_deployment_report(eligible)
+    assert "불가" in webhook.render_deployment_report(ineligible)

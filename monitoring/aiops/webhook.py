@@ -61,6 +61,16 @@ class Notification(BaseModel):
     alerts: list[dict]
 
 
+class DeploymentEvent(BaseModel):
+    """Jenkins가 배포 반영 실패 시 보내는 제한된 이벤트."""
+    status: str
+    job: str = "SlotLock Backend Pipeline"
+    build_number: str = ""
+    commit: str = ""
+    stage: str = ""
+    rollback_eligible: bool = False
+
+
 def scalar(rows) -> float | None:
     if not rows:
         return None
@@ -215,7 +225,7 @@ async def analyze(client, diagnosis, aggregate, logs=None) -> str:
     return "\n(Claude 설명을 가져오지 못했어. 위 진단은 지표 기반으로 확정된 내용이야.)"
 
 
-async def deliver(client, message: str) -> str:
+async def deliver(client, message: str, allow_rollback: bool = False) -> str:
     discord_url = os.environ.get("DISCORD_WEBHOOK_URL")
     if not discord_url:
         return "unconfigured"
@@ -225,7 +235,7 @@ async def deliver(client, message: str) -> str:
         bot_token = os.environ.get("DISCORD_BOT_TOKEN", "")
         # Incoming webhook messages cannot own an application component interaction.
         # When rollback approval is enabled, use the application's bot instead.
-        if buttons_enabled and bot_token:
+        if allow_rollback and buttons_enabled and bot_token:
             payload["components"] = [{"type": 1, "components": [{
                 "type": 2, "style": 4, "label": "이전 배포로 롤백", "custom_id": "slotlock:rollback",
             }]}]
@@ -246,6 +256,55 @@ async def deliver(client, message: str) -> str:
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return "failed"
     return "sent"
+
+
+async def analyze_deployment(client, event: DeploymentEvent) -> str:
+    """배포 실패의 알려진 사실만 Claude에 전달한다. 키가 없으면 규칙 기반 안내만 보낸다."""
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        return "\n(Claude 분석은 아직 설정되지 않았습니다. 배포 단계와 Jenkins 콘솔을 먼저 확인하세요.)"
+    facts = {
+        "job": event.job,
+        "build": event.build_number,
+        "commit": event.commit,
+        "failed_stage": event.stage,
+        "rollback_eligible": event.rollback_eligible,
+    }
+    try:
+        response = await client.post(
+            "https://api.anthropic.com/v1/messages",
+            headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+            json={
+                "model": os.environ.get("ANTHROPIC_MODEL", "claude-haiku-4-5"),
+                "max_tokens": 500,
+                "system": (
+                    "너는 SlotLock 배포 장애 분석 보조다. 입력의 사실 밖의 원인을 단정하지 마. "
+                    "한국어 500자 이내로 '가능한 원인', '확인할 로그', '권장 조치' 세 항목만 작성해. "
+                    "롤백 가능 여부는 입력값을 그대로 따르고, 데이터 삭제나 설정 변경 명령은 제안하지 마."
+                ),
+                "messages": [{"role": "user", "content": redact(json.dumps(facts, ensure_ascii=False))}],
+            },
+            timeout=10,
+        )
+        response.raise_for_status()
+        content = response.json().get("content", [])
+        text = "\n".join(part.get("text", "") for part in content if part.get("type") == "text").strip()
+        return "\n**Claude 배포 분석**\n" + text[:900] if text else ""
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return "\n(Claude 배포 분석을 가져오지 못했습니다. Jenkins 콘솔 로그를 확인하세요.)"
+
+
+def render_deployment_report(event: DeploymentEvent) -> str:
+    rollback = "가능 — 직전 이미지가 보존된 배포 반영 실패" if event.rollback_eligible else "불가 — 코드/테스트/이미지 반영 전 실패 또는 직전 이미지 미확인"
+    lines = [
+        "**SlotLock 배포 장애**",
+        f"작업: {event.job[:200]} #{event.build_number[:40]}",
+        f"실패 단계: {event.stage[:120] or '확인 필요'}",
+        f"커밋: {event.commit[:80] or '확인 필요'}",
+        f"롤백 판단: {rollback}",
+        "다음 확인: Jenkins 콘솔의 마지막 오류와 /health 상태 확인",
+    ]
+    return "\n".join(lines)
 
 
 def valid_discord_signature(body: bytes, timestamp: str, signature: str) -> bool:
@@ -316,6 +375,23 @@ async def discord_interactions(request: Request):
     return {"type": 4, "data": {"content": f"롤백 요청 처리: {result.status}", "flags": 64}}
 
 
+@app.post("/deployment-event")
+async def deployment_event(event: DeploymentEvent, authorization: str = Header(default="")):
+    """Jenkins의 배포 반영 실패 전용. 일반 모니터링 알림에는 롤백 버튼을 붙이지 않는다."""
+    token = os.environ.get("AIOPS_WEBHOOK_TOKEN")
+    if not token or not compare_digest(authorization.encode(), f"Bearer {token}".encode()):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    if event.status != "failed":
+        return {"status": "ignored"}
+
+    async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+        report = render_deployment_report(event)
+        analysis = await analyze_deployment(client, event)
+        message = (report + analysis)[:1900]
+        delivery = await deliver(client, message, allow_rollback=event.rollback_eligible)
+    return {"status": "reported", "delivery": delivery, "rollback_eligible": event.rollback_eligible}
+
+
 @app.post("/webhook")
 async def webhook(payload: Notification, authorization: str = Header(default="")):
     token = os.environ.get("AIOPS_WEBHOOK_TOKEN")
@@ -341,7 +417,8 @@ async def webhook(payload: Notification, authorization: str = Header(default="")
         if len(report) + len(analysis) > 1900:  # Discord 글자 수 한도: 진단 쪽을 줄여 Claude 분석이 잘리지 않게 한다
             report = report[: max(0, 1900 - len(analysis) - 1)] + "…"
         report += analysis
-        delivery = await deliver(client, report)
+        # 일반 모니터링 알림은 배포 회귀 여부를 증명하지 못한다. 따라서 롤백 버튼을 보내지 않는다.
+        delivery = await deliver(client, report, allow_rollback=False)
     return {
         "status": "collected",
         "delivery": delivery,
