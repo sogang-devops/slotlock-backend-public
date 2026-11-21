@@ -130,6 +130,8 @@ pipeline {
                             set -euo pipefail
                             printf '%s' "$AIOPS_ENV_B64" | base64 -d > .aiops.env
                             # Discord 공개키는 서명 검증에만 쓰이며 비밀값이 아니다.
+                            # 기존 설정에 오래된 키가 있어도 중복 해석하지 않도록 제거 후 하나만 쓴다.
+                            sed -i '/^DISCORD_APPLICATION_PUBLIC_KEY=/d' .aiops.env
                             printf '%s\n' 'DISCORD_APPLICATION_PUBLIC_KEY=f78a2d188a90e25dc923433958654f822833f4924948822f3e8f740cacc9eb4e' >> .aiops.env
                             cat > .ngrok.yml <<EOF
 version: "3"
