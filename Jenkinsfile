@@ -11,6 +11,9 @@ pipeline {
         COMPOSE_PROJECT = 'slotlock-backend'                  // docker-compose.yml의 name:과 동일. 프론트·gateway와는 slotlock-net 네트워크로 연결
         IMAGE           = 'slotlock-backend-api:latest'       // api / no-show-worker가 공유하는 이미지 (docker-compose.yml image: 필드와 동일)
         AIOPS_IMAGE     = 'slotlock-aiops:latest'
+        // 반복 배포 중 채널 소음을 막기 위해 Jenkins 배포 결과 알림은 일시 중지한다.
+        // AIOps의 장애 진단 알림(DISCORD_WEBHOOK_URL)은 이 설정과 별개로 동작한다.
+        DEPLOY_NOTIFICATIONS_ENABLED = 'false'
         LEGACY_PROJECT  = 'devops-team-project'               // 레포 분리 전 백엔드가 떠 있던 compose 프로젝트 (이전 확인용)
 
         CI_PROJECT      = "slotlock-ci-${env.BUILD_NUMBER}"   // Test 단계에서만 쓰는 임시(격리) 스택 이름
@@ -227,18 +230,24 @@ ENDSSH
         success {
             echo "빌드 성공: #${env.BUILD_NUMBER} (commit ${env.GIT_COMMIT})"
             script {
-                sendDiscord('배포 성공', 3066993)
+                if (env.DEPLOY_NOTIFICATIONS_ENABLED == 'true') {
+                    sendDiscord('배포 성공', 3066993)
+                }
             }
         }
         failure {
             echo "빌드 실패: #${env.BUILD_NUMBER}"
             script {
-                sendDiscord('배포 실패', 15158332)
+                if (env.DEPLOY_NOTIFICATIONS_ENABLED == 'true') {
+                    sendDiscord('배포 실패', 15158332)
+                }
             }
         }
         aborted {
             script {
-                sendDiscord('배포 중단', 9807270)
+                if (env.DEPLOY_NOTIFICATIONS_ENABLED == 'true') {
+                    sendDiscord('배포 중단', 9807270)
+                }
             }
         }
     }
