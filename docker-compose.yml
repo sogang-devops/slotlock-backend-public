@@ -142,6 +142,9 @@ services:
     env_file:
       - .aiops.env
     environment:
+      # Discord Application 공개키는 서명 검증용 공개 정보다. Jenkins의 비밀 환경파일과
+      # 별개로 명시해, 환경파일 갱신 여부와 무관하게 interaction 검증에 항상 주입한다.
+      DISCORD_APPLICATION_PUBLIC_KEY: "f78a2d188a90e25dc923433958654f822833f4924948822f3e8f740cacc9eb4e"
       ANTHROPIC_MODEL: "${ANTHROPIC_MODEL:-claude-haiku-4-5}"
       API_JOB: "${API_JOB:-slotlock-api}"
       CADVISOR_JOB: "${CADVISOR_JOB:-cadvisor}"
