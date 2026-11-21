@@ -4,6 +4,8 @@ import os
 import shlex
 from pathlib import Path
 
+from ssh_policy import ssh_command
+
 
 SERVICES = ("api", "no-show-worker", "db", "redis", "cadvisor", "node-exporter")
 
@@ -22,7 +24,7 @@ async def collect_runtime_state() -> dict[str, bool] | None:
         f"docker compose -p {shlex.quote(project)} ps --status running --services"
     )
     process = await asyncio.create_subprocess_exec(
-        "ssh", "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        *ssh_command(key),
         f"{user}@{host}", remote,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
     )

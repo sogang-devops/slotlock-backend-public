@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
+from ssh_policy import ssh_command
+
 
 SAFE_ACTIONS = {
     "hang": ("restart", "api", "api 응답 먹통: api 재시작"),
@@ -114,10 +116,7 @@ async def execute(plan: Remediation, diagnosis) -> Remediation:
         else f"docker compose -p {project_arg} restart {service}"
         for service in services
     )
-    command = [
-        "ssh", "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-        f"{user}@{host}", f"cd {shlex.quote(remote_path)} && {remote}",
-    ]
+    command = [*ssh_command(key), f"{user}@{host}", f"cd {shlex.quote(remote_path)} && {remote}"]
     process = await asyncio.create_subprocess_exec(
         *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
     )
@@ -183,7 +182,7 @@ async def rollback() -> Remediation:
         "exit 2"
     )
     process = await asyncio.create_subprocess_exec(
-        "ssh", "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        *ssh_command(key),
         f"{user}@{host}", remote,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
     )
