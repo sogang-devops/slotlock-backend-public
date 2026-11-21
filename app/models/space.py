@@ -38,6 +38,13 @@ class SpaceStatus(str, Enum):
     DELETED = "DELETED"
 
 
+class SeatLayout(str, Enum):
+    """강의실 좌석 배치 유형."""
+
+    FIXED = "FIXED"
+    MOVABLE = "MOVABLE"
+
+
 class Space(Base):
     __tablename__ = "spaces"
     __table_args__ = (
@@ -68,6 +75,10 @@ class Space(Base):
         SqlEnum(SpaceStatus, name="space_status", values_callable=lambda values: [item.value for item in values]),
         default=SpaceStatus.ACTIVE,
         nullable=False,
+    )
+    seat_layout: Mapped[SeatLayout | None] = mapped_column(
+        SqlEnum(SeatLayout, name="seat_layout", values_callable=lambda values: [item.value for item in values]),
+        nullable=True,
     )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

@@ -1,0 +1,7 @@
+# 실제 Docker 제어 실험을 할 때만 사용한다.
+# 기본 docker-compose.yml에는 Docker socket을 절대 마운트하지 않는다.
+services:
+  aiops:
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./:/deploy:ro
