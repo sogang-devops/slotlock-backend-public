@@ -20,6 +20,7 @@
 | E-05d | worker 자동 복구 최종 검증 | Jenkins #42 성공. `worker_down → remediation=executed → no-show-worker 정상`을 확인했고, Discord 실제 알림에는 롤백 버튼이 표시되지 않음 | 성공 | 운영 자동 복구 허용 목록에 유지 |
 | E-06a | api 자동 복구 1차 시도 | Jenkins #43은 API 중단 전에 Docker BuildKit의 손상된 snapshot 캐시로 이미지 빌드가 실패함. 운영 API 중단·Discord 알림·롤백 버튼은 발생하지 않음 | 인프라 사전 단계 실패 | 해당 snapshot 오류에만 builder 캐시 정리 후 1회 재시도하도록 보강 |
 | E-06b | api 자동 복구 최종 검증 | Jenkins #44 성공. API 중단을 `process_down`으로 높은 확신도로 진단하고 API를 실제 기동한 뒤 `/health` 정상화를 확인함. Discord에는 `셀프힐링: executed`가 전송되고 롤백 버튼은 표시되지 않음 | 성공 | 운영 자동 복구 허용 목록에 유지 |
+| E-07a | 통제된 롤백 실험 1차 준비 | Jenkins #45는 새 매개변수가 Jenkins에 등록되기 전이라 로컬 셸에서 변수를 읽지 못하고 실제 배포 전 실패함. API·DB·Redis에는 변경이 없었음 | 설정 단계 실패 | 누락된 매개변수는 `none`으로 처리하고, 서버의 실제 교체 시작 표식이 있는 실패만 롤백 대상으로 인정하도록 보강 |
 
 ## 다음 실험 순서
 

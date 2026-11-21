@@ -247,9 +247,10 @@ EOF
                         set -euo pipefail
 
                         ssh -o StrictHostKeyChecking=accept-new "${REMOTE_USER}@${REMOTE_HOST}" \
-                            "REMOTE_PATH='${REMOTE_PATH}' REPO_DIR='${REPO_DIR}' COMPOSE_PROJECT='${COMPOSE_PROJECT}' LEGACY_PROJECT='${LEGACY_PROJECT}' ROLLBACK_EXPERIMENT='${ROLLBACK_EXPERIMENT}' bash -se" <<'ENDSSH'
+                            "REMOTE_PATH='${REMOTE_PATH}' REPO_DIR='${REPO_DIR}' COMPOSE_PROJECT='${COMPOSE_PROJECT}' LEGACY_PROJECT='${LEGACY_PROJECT}' BUILD_NUMBER='${BUILD_NUMBER}' ROLLBACK_EXPERIMENT='${ROLLBACK_EXPERIMENT:-none}' bash -se" <<'ENDSSH'
                         set -euo pipefail
                         cd "$REMOTE_PATH/$REPO_DIR"
+                        rm -f .deployment-change-build
 
                         if [ ! -f .env ]; then
                             echo "ERROR: $(pwd)/.env 가 없습니다. 서버에 먼저 생성하세요." >&2
@@ -272,6 +273,8 @@ EOF
 
                         # 빌드 없이 방금 load한 이미지로 기동. 변경이 없는 db/redis는 그대로 두고 api/no-show-worker만 새 이미지로 교체됨
                         # AIOps는 기본 dry-run 프로필로만 올린다. Docker socket은 별도 실험 compose 파일 없이는 마운트되지 않는다.
+                        # 이 표식이 있어야만 실패 후 롤백 버튼을 보낸다. SSH/설정 오류처럼 실제 교체 전 실패는 제외한다.
+                        printf '%s\n' "$BUILD_NUMBER" > .deployment-change-build
                         docker compose -p "$COMPOSE_PROJECT" --profile aiops up -d --no-build --pull missing
                         docker compose -p "$COMPOSE_PROJECT" ps
                         # 터널 장애 시 외부 주소가 offline으로만 보이므로, 비밀값을 출력하지 않는
@@ -296,6 +299,7 @@ EOF
                         # 헬스 체크
                         for i in $(seq 1 10); do
                             if curl -fsS http://localhost:8000/health > /dev/null; then
+                                rm -f .deployment-change-build
                                 echo "Backend is up"; exit 0
                             fi
                             sleep 3
@@ -343,7 +347,7 @@ ENDSSH
             echo "빌드 실패: #${env.BUILD_NUMBER}"
             script {
                 // 실험 단계 실패는 이미 성공한 배포의 회귀가 아니므로 롤백 버튼을 보내지 않는다.
-                if (env.DEPLOYMENT_CHANGED == 'true' && env.DEPLOYMENT_SUCCEEDED != 'true') {
+                if (env.DEPLOYMENT_CHANGED == 'true' && env.DEPLOYMENT_SUCCEEDED != 'true' && deploymentChangeReachedServer()) {
                     sendAIOpsDeploymentFailure()
                 }
                 if (env.DEPLOY_NOTIFICATIONS_ENABLED == 'true') {
@@ -359,6 +363,27 @@ ENDSSH
             }
         }
     }
+}
+
+// 현재 빌드가 서버에서 실제 컨테이너 교체 직전까지 도달했는지 확인한다.
+// 확인한 표식은 즉시 소비해 같은 실패가 중복 알림으로 이어지지 않게 한다.
+def deploymentChangeReachedServer() {
+    def status = 1
+    try {
+        sshagent(credentials: ['deploy-key']) {
+            status = sh(
+                returnStatus: true,
+                script: '''#!/bin/bash
+                    ssh -o StrictHostKeyChecking=accept-new "${REMOTE_USER}@${REMOTE_HOST}" \
+                        "marker='${REMOTE_PATH}/${REPO_DIR}/.deployment-change-build'; if [ \"\$(cat \"\$marker\" 2>/dev/null)\" = '${BUILD_NUMBER}' ]; then rm -f \"\$marker\"; exit 0; fi; exit 1"
+                '''
+            )
+        }
+    } catch (err) {
+        echo "실제 배포 변경 여부를 확인하지 못했습니다: ${err.getMessage()}"
+        return false
+    }
+    return status == 0
 }
 
 // 기본 비활성화된 실제 셀프힐링 실험. 허용 목록 밖의 서비스는 절대 조작하지 않는다.
