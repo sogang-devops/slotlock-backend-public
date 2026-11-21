@@ -136,7 +136,7 @@ async def execute(plan: Remediation, diagnosis) -> Remediation:
 
 
 async def rollback() -> Remediation:
-    """직전 배포 이미지만 복구한다. Discord 승인 경로에서만 호출해야 한다."""
+    """직전 이미지를 검증해 적용하고, 검증 실패 시 현재 이미지를 자동 복원한다."""
     plan = Remediation("planned", "rollback", ROLLBACK_SERVICE, "승인된 직전 배포 이미지 복구")
     if not _enabled("SELF_HEAL_ENABLED") or _enabled("SELF_HEAL_DRY_RUN", True):
         plan.status = "blocked"
@@ -160,12 +160,27 @@ async def rollback() -> Remediation:
         return plan
     api_image = os.environ.get("SELF_HEAL_API_IMAGE", "slotlock-backend-api:latest")
     previous_image = os.environ.get("SELF_HEAL_PREVIOUS_API_IMAGE", "slotlock-backend-api:previous")
+    candidate_image = os.environ.get("SELF_HEAL_ROLLBACK_CANDIDATE_IMAGE", "slotlock-backend-api:rollback-candidate")
+    project_arg = shlex.quote(project)
+    path_arg = shlex.quote(remote_path)
+    api_image_arg = shlex.quote(api_image)
+    previous_image_arg = shlex.quote(previous_image)
+    candidate_image_arg = shlex.quote(candidate_image)
     remote = (
-        f"docker image inspect {shlex.quote(previous_image)} >/dev/null && "
-        f"docker image tag {shlex.quote(previous_image)} {shlex.quote(api_image)} && "
-        f"cd {shlex.quote(remote_path)} && "
-        f"docker compose -p {shlex.quote(project)} up -d --no-build --force-recreate api no-show-worker && "
-        "for i in $(seq 1 10); do curl -fsS http://localhost:8000/health >/dev/null && exit 0; sleep 3; done; exit 1"
+        # A failed rollback must not leave an unverified image active. Keep the
+        # currently running image under a temporary candidate tag, attempt the
+        # previous image, and restore the candidate if its health check fails.
+        f"docker image inspect {previous_image_arg} >/dev/null && "
+        f"docker image inspect {api_image_arg} >/dev/null && "
+        f"docker image tag {api_image_arg} {candidate_image_arg} && "
+        f"docker image tag {previous_image_arg} {api_image_arg} && "
+        f"cd {path_arg} && "
+        f"docker compose -p {project_arg} up -d --no-build --force-recreate api no-show-worker && "
+        "for i in $(seq 1 10); do curl -fsS http://localhost:8000/health >/dev/null && exit 0; sleep 3; done; "
+        f"docker image tag {candidate_image_arg} {api_image_arg}; "
+        f"docker compose -p {project_arg} up -d --no-build --force-recreate api no-show-worker; "
+        "for i in $(seq 1 10); do curl -fsS http://localhost:8000/health >/dev/null && exit 1; sleep 3; done; "
+        "exit 2"
     )
     process = await asyncio.create_subprocess_exec(
         "ssh", "-i", key, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
@@ -182,5 +197,5 @@ async def rollback() -> Remediation:
     plan.output = output.decode(errors="replace")[-500:]
     plan.status = "executed" if process.returncode == 0 else "failed"
     if process.returncode:
-        plan.reason = "직전 배포 이미지가 없거나 롤백 후 헬스 체크 실패"
+        plan.reason = "직전 배포 이미지가 없거나 롤백 검증 실패 (기존 이미지 복원 시도 완료)"
     return plan
