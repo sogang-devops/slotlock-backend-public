@@ -8,7 +8,9 @@ services:
         TUNNEL_UID: "${STG_TUNNEL_UID:?Set to the deploy-node-2 tunnel key owner's UID}"
         TUNNEL_GID: "${STG_TUNNEL_GID:?Set to the deploy-node-2 tunnel key owner's GID}"
     restart: unless-stopped
-    network_mode: host
+    networks:
+      default:
+        aliases: [staging-data]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -35,7 +37,11 @@ services:
       - -o
       - ServerAliveInterval=15
       - -L
-      - "${STG_DATA_FORWARD_BIND:?Set the deploy-node-2 Docker bridge IP}:15432:127.0.0.1:5432"
+      - 0.0.0.0:15432:127.0.0.1:5432
       - -L
-      - "${STG_DATA_FORWARD_BIND:?Set the deploy-node-2 Docker bridge IP}:16379:127.0.0.1:6379"
+      - 0.0.0.0:16379:127.0.0.1:6379
       - "${STG_DATA_SSH:?Set the deploy-node-3 SSH target}"
+
+networks:
+  default:
+    name: slotlock-stg-data-link
