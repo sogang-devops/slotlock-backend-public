@@ -3,8 +3,7 @@ name: slotlock-stg-data-link
 services:
   tunnel:
     build:
-      context: .
-      dockerfile: Dockerfile.data-tunnel
+      context: ./data-tunnel
     restart: unless-stopped
     network_mode: host
     read_only: true

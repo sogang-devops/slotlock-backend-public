@@ -35,10 +35,10 @@ install -d -m 700 "$HOME/slotlock-staging"
 install -m 600 deploy/staging/app.env.example "$HOME/slotlock-staging/app.env"
 ```
 
-- deploy-node-2의 `~/slotlock-staging-data-link`에 `data-tunnel.compose.yml`과 `Dockerfile.data-tunnel`, 터널용 `id_ed25519`와 검증된 deploy-node-3 `known_hosts`를 둔다. `tunnel.env`에 `STG_DATA_FORWARD_BIND=192.0.2.11`, `STG_DATA_SSH=sogang008@192.0.2.9`을 설정한다. deploy-node-3의 터널 공개키는 `127.0.0.1:5432`와 `127.0.0.1:6379`로의 포워딩만 허용한다.
+- deploy-node-2의 `~/slotlock-staging-data-link`에 `data-tunnel.compose.yml`과 `data-tunnel/Dockerfile`, 터널용 `id_ed25519`와 검증된 deploy-node-3 `known_hosts`를 둔다. `tunnel.env`에 `STG_DATA_FORWARD_BIND=192.0.2.11`, `STG_DATA_SSH=sogang008@192.0.2.9`을 설정한다. deploy-node-3의 터널 공개키는 `127.0.0.1:5432`와 `127.0.0.1:6379`로의 포워딩만 허용한다.
 - deploy-node-2에서 `docker compose --env-file tunnel.env -f data-tunnel.compose.yml up -d --build`를 실행한다. 앱 컨테이너는 deploy-node-2 Docker 브리지 IP의 15432(PostgreSQL)와 16379(Redis)로 연결한다.
 - `app.env`의 두 연결 URL에 터널 주소·포트와 1단계의 비밀번호를 넣는다. `SECRET_KEY`에는 `openssl rand -hex 32`로 생성한 값을 넣는다.
-- Gateway 기본 주소는 `127.0.0.1:18080`이다. 팀 QA가 직접 접속하려면 허용된 deploy-node-2 인터페이스 주소를 `STG_HTTP_BIND`로 지정한다. HTTPS 진입점이 구성되면 `AUTH_COOKIE_SECURE=true`로 설정한다.
+- 현재 deploy-node-2 Gateway 주소는 `http://192.0.2.8:18080`이며, 기본 바인드는 `127.0.0.1:18080`이다. 팀 QA가 직접 접속하려면 허용된 deploy-node-2 인터페이스 주소를 `STG_HTTP_BIND`로 지정한다. HTTPS 진입점이 구성되면 `AUTH_COOKIE_SECURE=true`로 설정한다.
 - 배포용 계정에 Docker Compose, Bash, curl, flock 및 레지스트리 읽기 접근이 필요하다. 레지스트리 인증을 사용하는 경우 해당 계정에서 `docker login`을 해 둔다. 로그인과 이미지 pull을 deploy-node-2에서 먼저 확인한다.
 - deploy-node-1 Jenkins용 SSH 공개키를 deploy-node-2의 배포 계정에 등록한다. deploy-node-2의 SSH 호스트 키는 관리 경로에서 확인한 뒤 Jenkins의 known_hosts 자격 증명에 추가한다.
 
