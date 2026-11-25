@@ -3,8 +3,6 @@ set -euo pipefail
 
 root=${1:?Set the staging root directory}
 candidate=${2:?Set the candidate release directory}
-export APP_ENV_FILE="$root/app.env"
-test -r "$APP_ENV_FILE"
 
 exec 9>"$root/.deploy.lock"
 flock -w 180 9
@@ -12,7 +10,16 @@ flock -w 180 9
 compose() {
     local release=$1
     shift
-    docker compose -p slotlock-stg-app --env-file "$APP_ENV_FILE" \
+    local app_env="$release/app.env"
+    if [[ ! -e "$app_env" ]]; then
+        # Releases deployed before the Jenkins credential used the deploy-node-2 host file.
+        app_env="$root/app.env"
+    fi
+    if [[ ! -r "$app_env" ]]; then
+        echo "Runtime environment file is unavailable for ${release##*/}." >&2
+        return 1
+    fi
+    APP_ENV_FILE="$app_env" docker compose -p slotlock-stg-app --env-file "$app_env" \
         --env-file "$release/release.env" -f "$release/app.compose.yml" "$@"
 }
 

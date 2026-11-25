@@ -37,7 +37,7 @@ install -m 600 deploy/staging/app.env.example "$HOME/slotlock-staging/app.env"
 
 - deploy-node-2의 `~/slotlock-staging-data-link`에 `data-tunnel.compose.yml`과 `data-tunnel/Dockerfile`, 터널용 `id_ed25519`와 검증된 deploy-node-3 `known_hosts`를 둔다. `tunnel.env`에 `STG_DATA_SSH=sogang008@192.0.2.9`을 설정한다. `STG_TUNNEL_UID`와 `STG_TUNNEL_GID`에는 deploy-node-2에서 터널 키를 소유한 계정의 `id -u`와 `id -g` 값을 넣는다. deploy-node-3의 터널 공개키는 `127.0.0.1:5432`와 `127.0.0.1:6379`로의 포워딩만 허용한다.
 - deploy-node-2에서 `docker compose --env-file tunnel.env -f data-tunnel.compose.yml up -d --build`를 실행한다. deploy-node-2의 API와 워커는 전용 Docker 네트워크 안에서 `staging-data:15432`(PostgreSQL)와 `staging-data:16379`(Redis)로 연결한다. 터널 서비스는 호스트 포트를 공개하지 않는다.
-- `app.env`의 두 연결 URL에 터널 주소·포트와 1단계의 비밀번호를 넣는다. `SECRET_KEY`에는 `openssl rand -hex 32`로 생성한 값을 넣는다.
+- 두 연결 URL에 터널 주소·포트와 1단계의 비밀번호를 넣고 `SECRET_KEY`에는 `openssl rand -hex 32`로 생성한 값을 넣는다. 완성한 파일을 Jenkins 폴더의 Secret file `slotlock-stg-app-env`에 등록한다. Jenkins는 해당 파일을 배포할 릴리스에 권한 `600`으로 전송한다. 이전 방식으로 배포한 릴리스는 복구 시 deploy-node-2의 `~/slotlock-staging/app.env`를 참조한다.
 - 현재 deploy-node-2 Gateway 주소는 `http://192.0.2.8:18080`이며, 기본 바인드는 `127.0.0.1:18080`이다. 팀 QA가 직접 접속하려면 허용된 deploy-node-2 인터페이스 주소를 `STG_HTTP_BIND`로 지정한다. HTTPS 진입점이 구성되면 `AUTH_COOKIE_SECURE=true`로 설정한다.
 - 배포용 계정에 Docker Compose, Bash, curl, flock 및 레지스트리 읽기 접근이 필요하다. 레지스트리 인증을 사용하는 경우 해당 계정에서 `docker login`을 해 둔다. 로그인과 이미지 pull을 deploy-node-2에서 먼저 확인한다.
 - deploy-node-1 Jenkins용 SSH 공개키를 deploy-node-2의 배포 계정에 등록한다. deploy-node-2의 SSH 호스트 키는 관리 경로에서 확인한 뒤 Jenkins의 known_hosts 자격 증명에 추가한다.
@@ -57,6 +57,7 @@ install -m 600 deploy/staging/app.env.example "$HOME/slotlock-staging/app.env"
 | `github-pat` | GitHub 저장소 3개를 읽을 수 있는 Username with password 자격 증명. Branch Source에도 지정한다. |
 | `slotlock-stg-app-ssh` | deploy-node-2 배포용 SSH Username with private key |
 | `slotlock-stg-known-hosts` | deploy-node-2 호스트 키를 담은 Secret file |
+| `slotlock-stg-app-env` | 앱 런타임 환경을 담은 Secret file. PostgreSQL·Redis 접속 정보와 앱 서명 키를 포함한다. |
 | `slotlock-stg-registry-push` | deploy-node-1 레지스트리 push용 Username with password |
 
 Jenkins 실행 노드는 Git, Docker, Bash, OpenSSH, OpenSSL을 사용한다. Pipeline, Git, JUnit, SSH Agent, Credentials Binding 플러그인을 사용한다. [Jenkins Multibranch Pipeline](https://www.jenkins.io/doc/book/pipeline/multibranch/)을 참고한다.

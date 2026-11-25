@@ -66,11 +66,18 @@ pipeline {
                     withCredentials([file(
                         credentialsId: 'slotlock-stg-known-hosts',
                         variable: 'STG_KNOWN_HOSTS'
+                    ), file(
+                        credentialsId: 'slotlock-stg-app-env',
+                        variable: 'STG_APP_ENV'
                     )]) {
                         sh '''#!/bin/bash
                             set -euo pipefail
                             : "${STG_APP_SSH:?Set STG_APP_SSH to the deploy-node-2 SSH target}"
-                            tar -C .staging-build/bundle -cf - . |
+                            umask 077
+                            secret_bundle=$(mktemp -d)
+                            trap 'rm -f -- "$secret_bundle/app.env"; rmdir -- "$secret_bundle"' EXIT
+                            install -m 600 -- "$STG_APP_ENV" "$secret_bundle/app.env"
+                            tar -cf - -C "$PWD/.staging-build/bundle" . -C "$secret_bundle" app.env |
                                 ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \\
                                     -o UserKnownHostsFile="$STG_KNOWN_HOSTS" -o ConnectTimeout=10 \\
                                     -- "$STG_APP_SSH" '
