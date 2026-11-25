@@ -1,0 +1,47 @@
+name: slotlock-stg-data-link
+
+services:
+  tunnel:
+    build:
+      context: ./data-tunnel
+      args:
+        TUNNEL_UID: "${STG_TUNNEL_UID:?Set to the deploy-node-2 tunnel key owner's UID}"
+        TUNNEL_GID: "${STG_TUNNEL_GID:?Set to the deploy-node-2 tunnel key owner's GID}"
+    restart: unless-stopped
+    networks:
+      default:
+        aliases: [staging-data]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./id_ed25519:/run/slotlock/id_ed25519:ro
+      - ./known_hosts:/run/slotlock/known_hosts:ro
+    command:
+      - -N
+      - -T
+      - -i
+      - /run/slotlock/id_ed25519
+      - -o
+      - BatchMode=yes
+      - -o
+      - IdentitiesOnly=yes
+      - -o
+      - StrictHostKeyChecking=yes
+      - -o
+      - UserKnownHostsFile=/run/slotlock/known_hosts
+      - -o
+      - ExitOnForwardFailure=yes
+      - -o
+      - ConnectTimeout=10
+      - -o
+      - ServerAliveInterval=15
+      - -L
+      - 0.0.0.0:15432:127.0.0.1:5432
+      - -L
+      - 0.0.0.0:16379:127.0.0.1:6379
+      - "${STG_DATA_SSH:?Set the deploy-node-3 SSH target}"
+
+networks:
+  default:
+    name: slotlock-stg-data-link
