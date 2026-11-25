@@ -15,3 +15,5 @@ AGENTS.md
 CODE_CONVENTION.md
 .codex/
 .agents/
+
+.staging-build/

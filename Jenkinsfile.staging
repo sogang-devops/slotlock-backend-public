@@ -1,0 +1,103 @@
+pipeline {
+    agent any
+
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
+        timeout(time: 35, unit: 'MINUTES')
+    }
+
+    triggers {
+        pollSCM('H/5 * * * *')
+    }
+
+    stages {
+        stage('Checkout release') {
+            steps {
+                deleteDir()
+                script {
+                    if (!(env.BRANCH_NAME ==~ /release\/.+/) || env.CHANGE_ID) {
+                        error('Run this pipeline from a release/* branch in the staging multibranch job.')
+                    }
+                    env.BACKEND_SHA = checkout(scm).GIT_COMMIT
+                    for (component in ['frontend', 'gateway']) {
+                        def revision = readFile("deploy/staging/${component}.ref").trim()
+                        if (!(revision ==~ /[0-9a-f]{40}/)) {
+                            error("${component}.ref must contain a full Git commit SHA.")
+                        }
+                        dir(".staging-build/${component}") {
+                            checkout(changelog: false, poll: false, scm: [
+                                $class: 'GitSCM',
+                                branches: [[name: revision]],
+                                userRemoteConfigs: [[
+                                    url: "https://github.com/sogang-devops/slotlock-${component}.git",
+                                    credentialsId: 'github-pat'
+                                ]]
+                            ])
+                            sh "test \$(git rev-parse HEAD) = '${revision}'"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Build and test') {
+            steps {
+                sh 'bash deploy/staging/ci.sh'
+            }
+        }
+
+        stage('Publish release images') {
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'slotlock-stg-registry-push',
+                    usernameVariable: 'REGISTRY_USER',
+                    passwordVariable: 'REGISTRY_PASSWORD'
+                )]) {
+                    sh 'bash deploy/staging/publish.sh'
+                }
+                archiveArtifacts artifacts: '.staging-build/bundle/release.env', fingerprint: true
+            }
+        }
+
+        stage('Deploy to deploy-node-2') {
+            steps {
+                sshagent(credentials: ['slotlock-stg-app-ssh']) {
+                    withCredentials([file(
+                        credentialsId: 'slotlock-stg-known-hosts',
+                        variable: 'STG_KNOWN_HOSTS'
+                    )]) {
+                        sh '''#!/bin/bash
+                            set -euo pipefail
+                            : "${STG_APP_SSH:?Set STG_APP_SSH to the deploy-node-2 SSH target}"
+                            tar -C .staging-build/bundle -cf - . |
+                                ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \\
+                                    -o UserKnownHostsFile="$STG_KNOWN_HOSTS" -o ConnectTimeout=10 \\
+                                    -- "$STG_APP_SSH" '
+                                        set -eu
+                                        umask 077
+                                        root="$HOME/slotlock-staging"
+                                        mkdir -p "$root/releases"
+                                        candidate=$(mktemp -d "$root/releases/release.XXXXXXXX")
+                                        tar -xf - -C "$candidate"
+                                        bash "$candidate/deploy.sh" "$root" "$candidate"
+                                    '
+                        '''
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            junit testResults: '.staging-build/test/junit.xml', allowEmptyResults: true
+            sh '''#!/bin/bash
+                if [[ -s .staging-build/run-id ]]; then
+                    run_id=$(cat .staging-build/run-id)
+                    docker image rm "slotlock-stg-api:$run_id" "slotlock-stg-web:$run_id" || true
+                fi
+            '''
+        }
+    }
+}

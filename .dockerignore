@@ -13,3 +13,7 @@ venv/
 Jenkinsfile
 docker-compose*.yml
 README.md
+
+.staging-build/
+deploy/staging/
+Jenkinsfile.staging

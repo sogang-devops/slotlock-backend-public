@@ -1,0 +1,33 @@
+name: slotlock-stg-app
+
+x-api: &api
+  image: "${API_IMAGE:?Set API_IMAGE in release.env}"
+  env_file: "${APP_ENV_FILE:?Set APP_ENV_FILE to the private app.env path}"
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *api
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    networks:
+      default:
+        aliases: [slotlock-backend-api-1]
+
+  no-show-worker:
+    <<: *api
+    command: ["python", "scripts/no_show_worker.py"]
+
+  web:
+    image: "${WEB_IMAGE:?Set WEB_IMAGE in release.env}"
+    restart: unless-stopped
+    networks:
+      default:
+        aliases: [slotlock-frontend-web-1]
+
+  gateway:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "${STG_HTTP_BIND:-127.0.0.1}:${STG_HTTP_PORT:-18080}:80"
+    volumes:
+      - ./conf.d:/etc/nginx/conf.d:ro
