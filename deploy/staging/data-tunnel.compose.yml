@@ -4,6 +4,9 @@ services:
   tunnel:
     build:
       context: ./data-tunnel
+      args:
+        TUNNEL_UID: "${STG_TUNNEL_UID:?Set to the deploy-node-2 tunnel key owner's UID}"
+        TUNNEL_GID: "${STG_TUNNEL_GID:?Set to the deploy-node-2 tunnel key owner's GID}"
     restart: unless-stopped
     network_mode: host
     read_only: true
