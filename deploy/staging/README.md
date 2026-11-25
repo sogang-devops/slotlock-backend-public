@@ -10,7 +10,7 @@
 
 ## 1. deploy-node-3 데이터 서비스
 
-deploy-node-3에 아래 파일 두 개를 놓는다. `STG_DATA_BIND`에는 deploy-node-2에서 접근할 수 있는 deploy-node-3의 사설 인터페이스 주소를 넣는다. 사설망 정책이나 Docker의 포트 포워딩에 적용되는 방화벽 규칙에서 deploy-node-2의 데이터 연결을 허용한다. [Docker 방화벽 규칙](https://docs.docker.com/engine/network/packet-filtering-firewalls/)을 참고한다.
+deploy-node-3에 아래 파일 두 개를 놓는다. deploy-node-2과 deploy-node-3의 Tailscale 경로가 달라 현재 구성에서는 SSH 터널을 사용한다. `STG_DATA_BIND=127.0.0.1`로 지정해 DB와 Redis 포트를 deploy-node-3 내부에서만 받는다. [Docker 방화벽 규칙](https://docs.docker.com/engine/network/packet-filtering-firewalls/)을 참고한다.
 
 ```bash
 install -d -m 700 "$HOME/slotlock-staging-data"
@@ -35,14 +35,16 @@ install -d -m 700 "$HOME/slotlock-staging"
 install -m 600 deploy/staging/app.env.example "$HOME/slotlock-staging/app.env"
 ```
 
-- `app.env`의 `DATABASE_URL`과 `REDIS_URL`에 deploy-node-3 사설 주소·포트와 1단계의 비밀번호를 넣는다. `SECRET_KEY`에는 `openssl rand -hex 32`로 생성한 값을 넣는다.
+- deploy-node-2의 `~/slotlock-staging-data-link`에 `data-tunnel.compose.yml`과 `Dockerfile.data-tunnel`, 터널용 `id_ed25519`와 검증된 deploy-node-3 `known_hosts`를 둔다. `tunnel.env`에 `STG_DATA_FORWARD_BIND=192.0.2.11`, `STG_DATA_SSH=sogang008@192.0.2.9`을 설정한다. deploy-node-3의 터널 공개키는 `127.0.0.1:5432`와 `127.0.0.1:6379`로의 포워딩만 허용한다.
+- deploy-node-2에서 `docker compose --env-file tunnel.env -f data-tunnel.compose.yml up -d --build`를 실행한다. 앱 컨테이너는 deploy-node-2 Docker 브리지 IP의 15432(PostgreSQL)와 16379(Redis)로 연결한다.
+- `app.env`의 두 연결 URL에 터널 주소·포트와 1단계의 비밀번호를 넣는다. `SECRET_KEY`에는 `openssl rand -hex 32`로 생성한 값을 넣는다.
 - Gateway 기본 주소는 `127.0.0.1:18080`이다. 팀 QA가 직접 접속하려면 허용된 deploy-node-2 인터페이스 주소를 `STG_HTTP_BIND`로 지정한다. HTTPS 진입점이 구성되면 `AUTH_COOKIE_SECURE=true`로 설정한다.
 - 배포용 계정에 Docker Compose, Bash, curl, flock 및 레지스트리 읽기 접근이 필요하다. 레지스트리 인증을 사용하는 경우 해당 계정에서 `docker login`을 해 둔다. 로그인과 이미지 pull을 deploy-node-2에서 먼저 확인한다.
 - deploy-node-1 Jenkins용 SSH 공개키를 deploy-node-2의 배포 계정에 등록한다. deploy-node-2의 SSH 호스트 키는 관리 경로에서 확인한 뒤 Jenkins의 known_hosts 자격 증명에 추가한다.
 
 ## 3. deploy-node-1 Jenkins와 레지스트리
 
-deploy-node-1의 접근 가능한 Docker 레지스트리 주소 및 인증 방식을 확인한다. Jenkins 실행 노드와 deploy-node-2의 Docker가 TLS 인증서를 신뢰해야 한다. Jenkins 실행 노드와 deploy-node-2의 플랫폼은 같은 아키텍처로 맞춘다.
+현재 deploy-node-1 레지스트리는 `192.0.2.7:5000`에서 TLS와 계정 인증을 사용한다. deploy-node-1과 deploy-node-2 Docker의 레지스트리별 CA 위치는 `/etc/docker/certs.d/192.0.2.7:5000/ca.crt`이다. 두 실행 호스트는 Linux x86_64다.
 
 | 설정 | 값 또는 역할 |
 | --- | --- |
