@@ -1,0 +1,188 @@
+// SlotLock PROD 파이프라인 (deploy-node-4)
+// - 빌드·테스트를 다시 하지 않는다. STG 빌드가 Jenkins에 보관한 release.env 내용을
+//   RELEASE_ENV 파라미터로 받아, 같은 이미지 다이제스트를 PROD에 배포한다.
+// - 배포 조건: STG에서 검증된 백엔드 커밋이 RELEASE_TAG(main의 릴리스 태그)에 포함되어 있을 것
+// - 배포·롤백 모두 Jenkins input으로 사람이 승인해야 진행된다.
+pipeline {
+    agent any
+
+    parameters {
+        choice(name: 'ACTION', choices: ['deploy', 'rollback'],
+               description: 'deploy: STG에서 검증된 릴리스를 PROD로 승격 / rollback: 직전 PROD 릴리스로 되돌림')
+        string(name: 'RELEASE_TAG', defaultValue: '',
+               description: 'deploy일 때 필수. main에 붙인 릴리스 태그 (예: v1.0.0)')
+        text(name: 'RELEASE_ENV', defaultValue: '',
+             description: 'deploy일 때 필수. STG 빌드 아티팩트 release.env 내용(5줄)을 그대로 붙여넣기')
+    }
+
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
+        timeout(time: 60, unit: 'MINUTES')
+    }
+
+    environment {
+        PROD_APP_SSH = "${env.SLOTLOCK_PROD_APP_SSH}"
+        BACKEND_REPO = 'https://github.com/sogang-devops/slotlock-backend.git'
+        GATEWAY_REPO = 'https://github.com/sogang-devops/slotlock-gateway.git'
+    }
+
+    stages {
+        stage('Check release.env') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                deleteDir()
+                script {
+                    if (!(params.RELEASE_TAG ==~ /v[0-9]+\.[0-9]+\.[0-9]+/)) {
+                        error('RELEASE_TAG must look like v1.2.3.')
+                    }
+                }
+                writeFile file: 'bundle/release.env', text: params.RELEASE_ENV
+                sh '''#!/bin/bash
+                    set -euo pipefail
+                    mkdir -p bundle/conf.d
+                    sed -i -e 's/\r$//' -e '/^[[:space:]]*$/d' bundle/release.env
+
+                    check() {
+                        grep -Eqx "$1=$2" bundle/release.env || {
+                            echo "release.env: $1 형식이 올바르지 않습니다." >&2
+                            exit 1
+                        }
+                    }
+                    check API_IMAGE '163[.]239[.]77[.]79:5000/slotlock/stg-api@sha256:[0-9a-f]{64}'
+                    check WEB_IMAGE '163[.]239[.]77[.]79:5000/slotlock/stg-web@sha256:[0-9a-f]{64}'
+                    check BACKEND_SHA '[0-9a-f]{40}'
+                    check FRONTEND_SHA '[0-9a-f]{40}'
+                    check GATEWAY_SHA '[0-9a-f]{40}'
+                    test "$(grep -c . bundle/release.env)" -eq 5
+                    cat bundle/release.env
+                '''
+                script {
+                    for (key in ['API_IMAGE', 'WEB_IMAGE', 'BACKEND_SHA', 'FRONTEND_SHA', 'GATEWAY_SHA']) {
+                        env."${key}" = sh(returnStdout: true,
+                                          script: "sed -n 's/^${key}=//p' bundle/release.env").trim()
+                    }
+                }
+            }
+        }
+
+        stage('Verify tag and assemble bundle') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                dir('src') {
+                    checkout(changelog: false, poll: false, scm: [
+                        $class: 'GitSCM',
+                        branches: [[name: "refs/tags/${params.RELEASE_TAG}"]],
+                        userRemoteConfigs: [[
+                            url: env.BACKEND_REPO,
+                            credentialsId: 'github-pat',
+                            refspec: "+refs/tags/${params.RELEASE_TAG}:refs/tags/${params.RELEASE_TAG}"
+                        ]]
+                    ])
+                    sh '''#!/bin/bash
+                        set -euo pipefail
+                        if ! git merge-base --is-ancestor "$BACKEND_SHA" HEAD 2>/dev/null; then
+                            echo "STG에서 검증된 백엔드 커밋 $BACKEND_SHA 이 태그 $RELEASE_TAG 에 포함되어 있지 않습니다." >&2
+                            echo "release 브랜치를 main에 병합하고 태그를 붙였는지 확인하세요." >&2
+                            exit 1
+                        fi
+                        test -f deploy/prod/app.compose.yml
+                        test -f deploy/prod/deploy.sh
+                    '''
+                }
+                dir('gw') {
+                    checkout(changelog: false, poll: false, scm: [
+                        $class: 'GitSCM',
+                        branches: [[name: env.GATEWAY_SHA]],
+                        userRemoteConfigs: [[url: env.GATEWAY_REPO, credentialsId: 'github-pat']]
+                    ])
+                    sh "test \$(git rev-parse HEAD) = '${env.GATEWAY_SHA}'"
+                }
+                sh '''#!/bin/bash
+                    set -euo pipefail
+                    cp src/deploy/prod/app.compose.yml src/deploy/prod/deploy.sh bundle/
+                    cp gw/conf.d/*.conf bundle/conf.d/
+                    chmod +x bundle/deploy.sh
+                    ls -la bundle bundle/conf.d
+                '''
+            }
+        }
+
+        stage('Approve deploy') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                input message: """PROD(deploy-node-4)에 배포할까요?
+태그: ${params.RELEASE_TAG}
+백엔드 커밋: ${env.BACKEND_SHA}
+프론트엔드 커밋: ${env.FRONTEND_SHA}
+API 이미지: ${env.API_IMAGE}
+WEB 이미지: ${env.WEB_IMAGE}""", ok: '배포 승인'
+            }
+        }
+
+        stage('Deploy to deploy-node-4') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                sshagent(credentials: ['slotlock-prod-app-ssh']) {
+                    withCredentials([file(credentialsId: 'slotlock-prod-known-hosts', variable: 'PROD_KNOWN_HOSTS')]) {
+                        sh '''#!/bin/bash
+                            set -euo pipefail
+                            tar -C bundle -cf - . |
+                                ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \\
+                                    -o UserKnownHostsFile="$PROD_KNOWN_HOSTS" -o ConnectTimeout=10 \\
+                                    -- "$PROD_APP_SSH" '
+                                        set -eu
+                                        umask 077
+                                        root="$HOME/slotlock-prod"
+                                        mkdir -p "$root/releases"
+                                        candidate=$(mktemp -d "$root/releases/release.XXXXXXXX")
+                                        tar -xf - -C "$candidate"
+                                        bash "$candidate/deploy.sh" "$root" "$candidate"
+                                    '
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Approve rollback') {
+            when { expression { params.ACTION == 'rollback' } }
+            steps {
+                input message: 'PROD(deploy-node-4)를 직전 릴리스로 되돌릴까요? DB 스키마는 되돌리지 않습니다.', ok: '롤백 승인'
+            }
+        }
+
+        stage('Rollback deploy-node-4') {
+            when { expression { params.ACTION == 'rollback' } }
+            steps {
+                sshagent(credentials: ['slotlock-prod-app-ssh']) {
+                    withCredentials([file(credentialsId: 'slotlock-prod-known-hosts', variable: 'PROD_KNOWN_HOSTS')]) {
+                        sh '''#!/bin/bash
+                            set -euo pipefail
+                            ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \\
+                                -o UserKnownHostsFile="$PROD_KNOWN_HOSTS" -o ConnectTimeout=10 \\
+                                -- "$PROD_APP_SSH" '
+                                    set -eu
+                                    root="$HOME/slotlock-prod"
+                                    prev=$(readlink "$root/previous" || true)
+                                    if [ -z "$prev" ] || [ ! -d "$prev" ]; then
+                                        echo "되돌릴 직전 릴리스가 없습니다." >&2
+                                        exit 1
+                                    fi
+                                    echo "current: $(basename "$(readlink "$root/current")") -> rollback: $(basename "$prev")"
+                                    cat "$prev/release.env"
+                                    bash "$prev/deploy.sh" "$root" "$prev"
+                                '
+                        '''
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            deleteDir()
+        }
+    }
+}
