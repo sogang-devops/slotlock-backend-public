@@ -138,7 +138,7 @@ WEB 이미지: ${env.WEB_IMAGE}""", ok: '배포 승인'
                                         candidate=$(mktemp -d "$root/releases/release.XXXXXXXX")
                                         tar -xf - -C "$candidate"
                                         bash "$candidate/deploy.sh" "$root" "$candidate"
-                                    '
+                                    ' 2>&1 | tee prod-deploy.log
                         '''
                     }
                 }
@@ -148,6 +148,7 @@ WEB 이미지: ${env.WEB_IMAGE}""", ok: '배포 승인'
         stage('Approve rollback') {
             when { expression { params.ACTION == 'rollback' } }
             steps {
+                deleteDir()
                 input message: 'PROD(deploy-node-4)를 직전 릴리스로 되돌릴까요? DB 스키마는 되돌리지 않습니다.', ok: '롤백 승인'
             }
         }
@@ -172,7 +173,7 @@ WEB 이미지: ${env.WEB_IMAGE}""", ok: '배포 승인'
                                     echo "current: $(basename "$(readlink "$root/current")") -> rollback: $(basename "$prev")"
                                     cat "$prev/release.env"
                                     bash "$prev/deploy.sh" "$root" "$prev"
-                                '
+                                ' 2>&1 | tee prod-rollback.log
                         '''
                     }
                 }
@@ -181,8 +182,38 @@ WEB 이미지: ${env.WEB_IMAGE}""", ok: '배포 승인'
     }
 
     post {
-        always {
+        success {
+            script { notifyDiscord('성공') }
+        }
+        failure {
+            script { notifyDiscord('실패') }
+        }
+        cleanup {
             deleteDir()
         }
+    }
+}
+
+def notifyDiscord(String status) {
+    try {
+        withCredentials([string(credentialsId: 'slotlock-prod-discord-webhook', variable: 'DISCORD_WEBHOOK_URL')]) {
+            def action = params.ACTION == 'rollback' ? '롤백' : '배포'
+            def tag = params.ACTION == 'deploy' && (params.RELEASE_TAG ==~ /v[0-9]+\.[0-9]+\.[0-9]+/) ? " (${params.RELEASE_TAG})" : ''
+            def logFile = params.ACTION == 'rollback' ? 'prod-rollback.log' : 'prod-deploy.log'
+            def recovery = status == '실패' && fileExists(logFile) &&
+                readFile(logFile).contains('Previous production application restored; database schema was preserved.') ? '\n직전 앱 복구 확인 · DB 스키마 유지' : ''
+            def message = "[PROD] ${action} ${status}${tag}${recovery}\n${env.BUILD_URL}"
+            def payload = groovy.json.JsonOutput.toJson([content: message, allowed_mentions: [parse: []]])
+            withEnv(["DISCORD_PAYLOAD=${payload}"]) {
+                sh(label: 'Send Discord notification', script: '''#!/bin/sh
+                    set +x
+                    curl --fail --silent --show-error --max-time 10 -H 'Content-Type: application/json' --data-binary "$DISCORD_PAYLOAD" "$DISCORD_WEBHOOK_URL" > /dev/null
+                ''')
+            }
+        }
+    } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException interrupted) {
+        throw interrupted
+    } catch (Exception ignored) {
+        echo 'Discord 알림 전송에 실패했습니다.'
     }
 }
