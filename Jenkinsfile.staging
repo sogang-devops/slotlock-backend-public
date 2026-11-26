@@ -90,6 +90,12 @@ pipeline {
     }
 
     post {
+        success {
+            script { notifyDiscord('성공') }
+        }
+        failure {
+            script { notifyDiscord('실패') }
+        }
         always {
             junit testResults: '.staging-build/test/junit.xml', allowEmptyResults: true
             sh '''#!/bin/bash
@@ -99,5 +105,24 @@ pipeline {
                 fi
             '''
         }
+    }
+}
+
+def notifyDiscord(String status) {
+    try {
+        withCredentials([string(credentialsId: 'slotlock-stg-discord-webhook', variable: 'DISCORD_WEBHOOK_URL')]) {
+            def message = "[STG] 배포 파이프라인 ${status} (${env.BRANCH_NAME})\n${env.BUILD_URL}"
+            def payload = groovy.json.JsonOutput.toJson([content: message, allowed_mentions: [parse: []]])
+            withEnv(["DISCORD_PAYLOAD=${payload}"]) {
+                sh(label: 'Send Discord notification', script: '''#!/bin/sh
+                    set +x
+                    curl --fail --silent --show-error --max-time 10 -H 'Content-Type: application/json' --data-binary "$DISCORD_PAYLOAD" "$DISCORD_WEBHOOK_URL" > /dev/null
+                ''')
+            }
+        }
+    } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException interrupted) {
+        throw interrupted
+    } catch (Exception ignored) {
+        echo 'Discord 알림 전송에 실패했습니다.'
     }
 }
