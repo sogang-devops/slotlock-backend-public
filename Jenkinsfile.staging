@@ -111,8 +111,16 @@ pipeline {
 def notifyDiscord(String status) {
     try {
         withCredentials([string(credentialsId: 'slotlock-stg-discord-webhook', variable: 'DISCORD_WEBHOOK_URL')]) {
-            def message = "[STG] 배포 파이프라인 ${status} (${env.BRANCH_NAME})\n${env.BUILD_URL}"
-            def payload = groovy.json.JsonOutput.toJson([content: message, allowed_mentions: [parse: []]])
+            def card = [
+                title: "[STG] SlotLock 배포 ${status}".toString(),
+                url: env.BUILD_URL,
+                color: status == '성공' ? 3066993 : 15158332,
+                fields: [
+                    [name: 'Job', value: "SlotLock-Staging #${env.BUILD_NUMBER}".toString(), inline: true],
+                    [name: 'Branch', value: env.BRANCH_NAME, inline: true]
+                ]
+            ]
+            def payload = groovy.json.JsonOutput.toJson([embeds: [card], allowed_mentions: [parse: []]])
             withEnv(["DISCORD_PAYLOAD=${payload}"]) {
                 sh(label: 'Send Discord notification', script: '''#!/bin/sh
                     set +x
