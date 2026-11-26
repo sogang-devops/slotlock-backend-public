@@ -7,10 +7,6 @@ pipeline {
         timeout(time: 35, unit: 'MINUTES')
     }
 
-    triggers {
-        pollSCM('H/5 * * * *')
-    }
-
     stages {
         stage('Checkout release') {
             steps {
