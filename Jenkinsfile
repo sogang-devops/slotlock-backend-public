@@ -525,13 +525,13 @@ def sendAIOpsDeploymentFailure() {
     }
 }
 
-// Discord 알림 전송. 크리덴셜(slotlock-discord-deploy, Secret text)이 없거나 전송이 실패해도
+// Discord 알림 전송. 크리덴셜(slotlock-dev-backend-discord-webhook, Secret text)이 없거나 전송이 실패해도
 // 배포 결과(SUCCESS/FAILURE)가 바뀌지 않도록 예외를 삼킨다.
 def sendDiscord(String status, int color) {
     try {
         withCredentials([
             string(
-                credentialsId: 'slotlock-discord-deploy',
+                credentialsId: 'slotlock-dev-backend-discord-webhook',
                 variable: 'DISCORD_WEBHOOK_URL'
             )
         ]) {
