@@ -11,9 +11,8 @@ pipeline {
         COMPOSE_PROJECT = 'slotlock-backend'                  // docker-compose.yml의 name:과 동일. 프론트·gateway와는 slotlock-net 네트워크로 연결
         IMAGE           = 'slotlock-backend-api:latest'       // api / no-show-worker가 공유하는 이미지 (docker-compose.yml image: 필드와 동일)
         AIOPS_IMAGE     = 'slotlock-aiops:latest'
-        // 반복 배포 중 채널 소음을 막기 위해 Jenkins 배포 결과 알림은 일시 중지한다.
         // AIOps의 장애 진단 알림(DISCORD_WEBHOOK_URL)은 이 설정과 별개로 동작한다.
-        DEPLOY_NOTIFICATIONS_ENABLED = 'false'
+        DEPLOY_NOTIFICATIONS_ENABLED = 'true'
         // Deploy Backend 단계까지 도달해 실제 컨테이너 교체를 시도한 경우에만
         // 실패 알림에 롤백 승인 버튼을 허용한다.
         DEPLOYMENT_CHANGED = 'false'
