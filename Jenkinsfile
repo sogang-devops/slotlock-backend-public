@@ -280,7 +280,7 @@ ENDSSH
                         def result = [220: 'restored', 221: 'failed', 222: 'no_previous',
                                       223: 'dependency_unavailable', 224: 'migration_unverified'][status]
                         if (result) {
-                            sendAIOpsDeploymentFailure(result)
+                            sendAIOpsDeploymentFailure(result, params.ROLLBACK_EXPERIMENT == 'controlled_health_failure')
                         }
                         error("DEV deployment failed (exit ${status}).")
                     }
@@ -417,7 +417,7 @@ def runAIOpsExperiment(String scenario) {
 }
 
 // 새 버전 기동 이후 스모크 실패 결과만 팀 장애 채널에 전달한다.
-def sendAIOpsDeploymentFailure(String result) {
+def sendAIOpsDeploymentFailure(String result, boolean controlledExperiment) {
     try {
         withCredentials([
             string(credentialsId: 'slotlock-aiops-env-b64', variable: 'AIOPS_ENV_B64')
@@ -426,7 +426,8 @@ def sendAIOpsDeploymentFailure(String result) {
                 "AIOPS_EVENT_JOB=${env.JOB_NAME}",
                 "AIOPS_EVENT_BUILD=${env.BUILD_NUMBER}",
                 "AIOPS_EVENT_COMMIT=${env.GIT_COMMIT ?: ''}",
-                "AIOPS_ROLLBACK_RESULT=${result}"
+                "AIOPS_ROLLBACK_RESULT=${result}",
+                "AIOPS_CONTROLLED_EXPERIMENT=${controlledExperiment}"
             ]) {
                 sh '''#!/bin/bash
                     set +x
@@ -438,7 +439,7 @@ def sendAIOpsDeploymentFailure(String result) {
                     curl --fail --silent --show-error --max-time 25 \\
                         -H "Authorization: Bearer $event_token" \\
                         -H 'Content-Type: application/json' \\
-                        -d "{\\"status\\":\\"failed\\",\\"job\\":\\"$AIOPS_EVENT_JOB\\",\\"build_number\\":\\"$AIOPS_EVENT_BUILD\\",\\"commit\\":\\"$AIOPS_EVENT_COMMIT\\",\\"stage\\":\\"Deploy Backend\\",\\"deployment_changed\\":true,\\"rollback_eligible\\":false,\\"rollback_result\\":\\"$AIOPS_ROLLBACK_RESULT\\"}" \\
+                        -d "{\\"status\\":\\"failed\\",\\"job\\":\\"$AIOPS_EVENT_JOB\\",\\"build_number\\":\\"$AIOPS_EVENT_BUILD\\",\\"commit\\":\\"$AIOPS_EVENT_COMMIT\\",\\"stage\\":\\"Deploy Backend\\",\\"deployment_changed\\":true,\\"rollback_eligible\\":false,\\"rollback_result\\":\\"$AIOPS_ROLLBACK_RESULT\\",\\"controlled_experiment\\":$AIOPS_CONTROLLED_EXPERIMENT}" \\
                         'http://192.0.2.5:8088/deployment-event' \\
                         || echo "AIOps 배포 실패 알림 전송에 실패했습니다."
                 '''
