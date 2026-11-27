@@ -143,6 +143,21 @@ pipeline {
             }
         }
 
+        stage('Mark rollback experiment image') {
+            when {
+                expression { params.ROLLBACK_EXPERIMENT == 'controlled_health_failure' }
+            }
+            steps {
+                sh '''#!/bin/bash
+                    set -euo pipefail
+                    # Keep the tested application layers and give this experiment a distinct image ID.
+                    docker build --pull=false --tag "$IMAGE" --label "org.slotlock.rollback-experiment=$BUILD_NUMBER" - <<EOF
+FROM $IMAGE
+EOF
+                '''
+            }
+        }
+
         stage('Ship Image') {
             steps {
                 sshagent(credentials: ['deploy-key']) {
