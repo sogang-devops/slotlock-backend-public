@@ -344,9 +344,8 @@ async def analyze_deployment(client, event: DeploymentEvent) -> str:
 
 
 def render_deployment_report(event: DeploymentEvent) -> str:
-    prefix = "[실험] " if event.controlled_experiment else ""
     lines = [
-        f"**{prefix}SlotLock 배포 장애**",
+        "**SlotLock 배포 장애**",
         f"작업 · {event.job[:200]} #{event.build_number[:40]}",
         f"실패 단계 · {event.stage[:120] or '확인 필요'}",
         f"커밋 · {event.commit[:80] or '확인 필요'}",
