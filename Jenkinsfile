@@ -186,7 +186,8 @@ pipeline {
                     withCredentials([
                         string(credentialsId: 'slotlock-aiops-env-b64', variable: 'AIOPS_ENV_B64'),
                         string(credentialsId: 'slotlock-aiops-experiment-settings', variable: 'AIOPS_EXPERIMENT_SETTINGS'),
-                        string(credentialsId: 'slotlock-discord-deploy', variable: 'DISCORD_WEBHOOK_URL'),
+                        string(credentialsId: 'slotlock-dev-aiops-discord-webhook', variable: 'DISCORD_WEBHOOK_URL'),
+                        string(credentialsId: 'slotlock-discord-deploy', variable: 'DISCORD_ROLLBACK_WEBHOOK_URL'),
                         string(credentialsId: 'slotlock-discord-bot-token', variable: 'DISCORD_BOT_TOKEN'),
                         string(credentialsId: 'slotlock-anthropic-api-key', variable: 'ANTHROPIC_API_KEY'),
                         string(credentialsId: 'slotlock-ngrok-authtoken', variable: 'NGROK_AUTHTOKEN'),
@@ -204,6 +205,8 @@ pipeline {
                             # Jenkins의 단일 Discord 웹훅을 최종값으로 강제한다.
                             sed -i '/^DISCORD_WEBHOOK_URL=/d' .aiops.env
                             printf '%s\n' "DISCORD_WEBHOOK_URL=$DISCORD_WEBHOOK_URL" >> .aiops.env
+                            sed -i '/^DISCORD_ROLLBACK_WEBHOOK_URL=/d' .aiops.env
+                            printf '%s\n' "DISCORD_ROLLBACK_WEBHOOK_URL=$DISCORD_ROLLBACK_WEBHOOK_URL" >> .aiops.env
                             # 승인 버튼은 Discord Application 봇 메시지에만 붙인다.
                             # 토큰은 Jenkins Secret text에서만 읽고, 권한 600 환경 파일에만 기록한다.
                             printf '%s\n' "DISCORD_BOT_TOKEN=$DISCORD_BOT_TOKEN" >> .aiops.env
