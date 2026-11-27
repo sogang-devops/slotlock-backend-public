@@ -65,18 +65,30 @@ compose "$candidate" run --rm --no-deps -T api alembic upgrade head
 restore_previous() {
     echo "Staging deployment failed after starting the release." >&2
     if [[ -z $previous ]]; then
-        compose "$candidate" down
-        return
+        echo "No previous staging release is available." >&2
+        compose "$candidate" down || echo "Could not stop the failed candidate." >&2
+        return 22
     fi
 
     if compose "$previous" up -d --no-build --remove-orphans && smoke "$previous"; then
         echo "Previous staging application restored; database schema was preserved." >&2
+        return 20
     else
         echo "Previous release did not pass smoke checks." >&2
+        return 21
     fi
 }
 
-trap 'status=$?; if (( status != 0 )); then restore_previous; fi' EXIT
+handle_deploy_exit() {
+    local status=$?
+    trap - EXIT
+    if (( status != 0 )); then
+        restore_previous || exit "$?"
+    fi
+    exit "$status"
+}
+
+trap handle_deploy_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
