@@ -72,7 +72,6 @@ class DeploymentEvent(BaseModel):
     deployment_changed: bool = False
     rollback_eligible: bool = False
     rollback_result: str = ""
-    controlled_experiment: bool = False
 
 
 def rollback_allowed(event: DeploymentEvent) -> bool:
@@ -83,7 +82,6 @@ def rollback_allowed(event: DeploymentEvent) -> bool:
     """
     return (
         event.status == "failed"
-        and not event.controlled_experiment
         and not event.rollback_result
         and event.stage == "Deploy Backend"
         and event.deployment_changed
@@ -318,6 +316,8 @@ async def analyze_deployment(client, event: DeploymentEvent) -> str:
         "commit": event.commit,
         "failed_stage": event.stage,
         "rollback_eligible": event.rollback_eligible,
+        "rollback_result": event.rollback_result,
+        "observed_failure": "새 버전 기동 후 스모크 검사 실패" if event.rollback_result else "",
     }
     try:
         response = await client.post(
@@ -329,7 +329,8 @@ async def analyze_deployment(client, event: DeploymentEvent) -> str:
                 "system": (
                     "너는 SlotLock 배포 장애 분석 보조다. 입력의 사실 밖의 원인을 단정하지 마. "
                     "한국어 500자 이내로 '가능한 원인', '확인할 로그', '권장 조치' 세 항목만 작성해. "
-                    "롤백 가능 여부는 입력값을 그대로 따르고, 데이터 삭제나 설정 변경 명령은 제안하지 마."
+                    "롤백 판단과 결과는 입력값을 그대로 사용해. 근거가 부족하면 원인을 미확정으로 표시하고 "
+                    "일반적인 원인 후보를 나열하지 마. 확인된 조치를 반복해서 권장하거나 데이터 삭제 및 설정 변경 명령을 제안하지 마."
                 ),
                 "messages": [{"role": "user", "content": redact(json.dumps(facts, ensure_ascii=False))}],
             },
@@ -383,18 +384,6 @@ def render_deployment_report(event: DeploymentEvent) -> str:
         status = "🟡 **수동 승인 대기**" if rollback_allowed(event) else "🔴 **자동 롤백 미실행**"
         lines.extend([status, "**다음 확인** · Jenkins 콘솔과 /health 확인"])
     return "\n".join(lines)
-
-
-def render_controlled_deployment_analysis() -> str:
-    return (
-        "\n\n# SlotLock 배포 장애 분석\n"
-        "## 가능한 원인\n"
-        "- 통제 실험에서 새 버전 기동 후 스모크 검사를 실패로 처리했습니다.\n"
-        "## 확인할 로그\n"
-        "- Jenkins의 Deploy Backend 단계와 자동 롤백 결과\n"
-        "## 권장 조치\n"
-        "- Jenkins 콘솔에서 실험 결과와 복구 후 검사 기록을 확인하세요."
-    )
 
 
 def valid_discord_signature(body: bytes, timestamp: str, signature: str) -> bool:
@@ -489,8 +478,7 @@ async def deployment_event(event: DeploymentEvent, authorization: str = Header(d
 
     async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
         report = render_deployment_report(event)
-        analysis = (render_controlled_deployment_analysis() if event.controlled_experiment
-                    else await analyze_deployment(client, event))
+        analysis = await analyze_deployment(client, event)
         message = (report + analysis)[:1900]
         allowed = rollback_allowed(event)
         delivery = await deliver(client, message, allow_rollback=allowed)
