@@ -381,8 +381,13 @@ def render_deployment_report(event: DeploymentEvent) -> str:
             "**다음 확인** · Jenkins 콘솔의 마지막 오류와 /health 확인",
         ])
     else:
-        status = "🟡 **수동 승인 대기**" if rollback_allowed(event) else "🔴 **자동 롤백 미실행**"
-        lines.extend([status, "**다음 확인** · Jenkins 콘솔과 /health 확인"])
+        if rollback_allowed(event):
+            status = "🟡 **수동 승인 대기**"
+            reason = "롤백 가능 · 직전 이미지가 보존된 배포 반영 실패"
+        else:
+            status = "🔴 **자동 롤백 미실행**"
+            reason = "롤백 불가 · 배포 반영 전 실패, 직전 이미지 미확인 또는 롤백 대상 아님"
+        lines.extend([status, f"**이유** · {reason}", "**다음 확인** · Jenkins 콘솔과 /health 확인"])
     return "\n".join(lines)
 
 
