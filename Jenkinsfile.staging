@@ -63,7 +63,8 @@ pipeline {
                         credentialsId: 'slotlock-stg-known-hosts',
                         variable: 'STG_KNOWN_HOSTS'
                     )]) {
-                        sh '''#!/bin/bash
+                        script {
+                            def deploymentStatus = sh(returnStatus: true, script: '''#!/bin/bash
                             set -euo pipefail
                             : "${STG_APP_SSH:?Set STG_APP_SSH to the deploy-node-2 SSH target}"
                             tar -C .staging-build/bundle -cf - . |
@@ -78,7 +79,12 @@ pipeline {
                                         tar -xf - -C "$candidate"
                                         bash "$candidate/deploy.sh" "$root" "$candidate"
                                     '
-                        '''
+                            ''')
+                            if (deploymentStatus != 0) {
+                                env.STG_ROLLBACK_RESULT = [20: 'restored', 21: 'failed', 22: 'no_previous'][deploymentStatus] ?: ''
+                                error("STG deployment failed (exit ${deploymentStatus}).")
+                            }
+                        }
                     }
                 }
             }
@@ -90,7 +96,12 @@ pipeline {
             script { notifyDiscord('성공') }
         }
         failure {
-            script { notifyDiscord('실패') }
+            script {
+                notifyDiscord('실패')
+                if (env.STG_ROLLBACK_RESULT) {
+                    notifyStagingRollback(env.STG_ROLLBACK_RESULT)
+                }
+            }
         }
         always {
             junit testResults: '.staging-build/test/junit.xml', allowEmptyResults: true
@@ -128,5 +139,33 @@ def notifyDiscord(String status) {
         throw interrupted
     } catch (Exception ignored) {
         echo 'Discord 알림 전송에 실패했습니다.'
+    }
+}
+
+def notifyStagingRollback(String result) {
+    def outcome = [
+        restored: ['자동 롤백 완료', 3066993, '직전 앱으로 복구했고 스모크 검사를 통과했습니다.', '오류율과 DB 연결 상태를 확인하세요.'],
+        failed: ['자동 롤백 실패', 15158332, '직전 앱 기동 또는 복구 후 스모크 검사에 실패했습니다.', 'Jenkins 로그와 deploy-node-2 컨테이너 상태를 확인하세요.'],
+        no_previous: ['자동 롤백 대상 없음', 15158332, '복구에 사용할 직전 릴리스가 없습니다.', '정상 릴리스와 현재 앱 상태를 확인하세요.']
+    ][result]
+    def payload = groovy.json.JsonOutput.toJson([embeds: [[
+        title: "[STG] ${outcome[0]}".toString(),
+        url: env.BUILD_URL,
+        color: outcome[1],
+        fields: [[name: '근거', value: outcome[2]], [name: '권장 조치', value: outcome[3]]]
+    ]], allowed_mentions: [parse: []]])
+    try {
+        withCredentials([string(credentialsId: 'slotlock-stg-incident-discord-webhook', variable: 'INCIDENT_WEBHOOK')]) {
+            withEnv(["DISCORD_PAYLOAD=${payload}"]) {
+                sh(label: 'Send STG rollback result', script: '''#!/bin/sh
+                    set +x
+                    curl --fail --silent --show-error --max-time 10 -H 'Content-Type: application/json' --data-binary "$DISCORD_PAYLOAD" "$INCIDENT_WEBHOOK" > /dev/null
+                ''')
+            }
+        }
+    } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException interrupted) {
+        throw interrupted
+    } catch (Exception ignored) {
+        echo 'STG 자동 롤백 결과를 팀 장애 채널로 전송하지 못했습니다.'
     }
 }
