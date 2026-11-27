@@ -71,6 +71,7 @@ class DeploymentEvent(BaseModel):
     stage: str = ""
     deployment_changed: bool = False
     rollback_eligible: bool = False
+    rollback_result: str = ""
 
 
 def rollback_allowed(event: DeploymentEvent) -> bool:
@@ -341,6 +342,15 @@ async def analyze_deployment(client, event: DeploymentEvent) -> str:
 
 def render_deployment_report(event: DeploymentEvent) -> str:
     rollback = "가능 — 직전 이미지가 보존된 배포 반영 실패" if rollback_allowed(event) else "불가 — 배포 반영 전 실패, 직전 이미지 미확인 또는 롤백 대상 아님"
+    outcomes = {
+        "restored": "자동 롤백 완료 · 직전 API·워커 이미지와 헬스체크 확인",
+        "failed": "자동 롤백 실패 · Jenkins 콘솔과 API·워커 상태 확인",
+        "no_previous": "자동 롤백 생략 · 검증된 직전 이미지 없음",
+        "dependency_unavailable": "자동 롤백 생략 · PostgreSQL 또는 Redis 응답 확인 실패",
+        "migration_unverified": "자동 롤백 생략 · 마이그레이션 호환성 확인 실패",
+    }
+    if event.rollback_result in outcomes:
+        rollback = outcomes[event.rollback_result]
     lines = [
         "**SlotLock 배포 장애**",
         f"작업: {event.job[:200]} #{event.build_number[:40]}",
