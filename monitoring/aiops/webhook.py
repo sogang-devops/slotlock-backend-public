@@ -72,6 +72,7 @@ class DeploymentEvent(BaseModel):
     deployment_changed: bool = False
     rollback_eligible: bool = False
     rollback_result: str = ""
+    controlled_experiment: bool = False
 
 
 def rollback_allowed(event: DeploymentEvent) -> bool:
@@ -82,6 +83,8 @@ def rollback_allowed(event: DeploymentEvent) -> bool:
     """
     return (
         event.status == "failed"
+        and not event.controlled_experiment
+        and not event.rollback_result
         and event.stage == "Deploy Backend"
         and event.deployment_changed
         and event.rollback_eligible
@@ -341,25 +344,58 @@ async def analyze_deployment(client, event: DeploymentEvent) -> str:
 
 
 def render_deployment_report(event: DeploymentEvent) -> str:
-    rollback = "가능 — 직전 이미지가 보존된 배포 반영 실패" if rollback_allowed(event) else "불가 — 배포 반영 전 실패, 직전 이미지 미확인 또는 롤백 대상 아님"
+    prefix = "[실험] " if event.controlled_experiment else ""
+    lines = [
+        f"**{prefix}SlotLock 배포 장애**",
+        f"작업 · {event.job[:200]} #{event.build_number[:40]}",
+        f"실패 단계 · {event.stage[:120] or '확인 필요'}",
+        f"커밋 · {event.commit[:80] or '확인 필요'}",
+        "",
+        "## 셀프 힐링",
+    ]
     outcomes = {
-        "restored": "자동 롤백 완료 · 직전 API·워커 이미지와 헬스체크 확인",
-        "failed": "자동 롤백 실패 · Jenkins 콘솔과 API·워커 상태 확인",
-        "no_previous": "자동 롤백 생략 · 검증된 직전 이미지 없음",
-        "dependency_unavailable": "자동 롤백 생략 · PostgreSQL 또는 Redis 응답 확인 실패",
-        "migration_unverified": "자동 롤백 생략 · 마이그레이션 호환성 확인 실패",
+        "restored": [
+            "🟢 **자동 롤백 완료**",
+            "**실행 이유** · 새 버전 기동 후 스모크 검사 실패",
+            "**실행 조치** · 직전 API·노쇼 워커 이미지로 복구",
+            "**복구 검증** · /health 정상 응답 및 두 컨테이너의 이미지 일치 확인",
+            "**다음 확인** · Jenkins 콘솔에서 원래 배포의 스모크 실패 기록 확인",
+        ],
+        "failed": [
+            "🔴 **자동 롤백 실패**",
+            "**이유** · 직전 이미지 적용, 컨테이너 기동 또는 복구 후 스모크 검사 실패",
+            "**다음 확인** · Jenkins 콘솔과 API·워커 컨테이너 상태, /health 확인",
+        ],
+    }
+    skipped = {
+        "no_previous": "검증된 직전 API·워커 이미지 없음",
+        "dependency_unavailable": "PostgreSQL 또는 Redis 응답 확인 실패",
+        "migration_unverified": "마이그레이션 호환성 확인 실패",
     }
     if event.rollback_result in outcomes:
-        rollback = outcomes[event.rollback_result]
-    lines = [
-        "**SlotLock 배포 장애**",
-        f"작업: {event.job[:200]} #{event.build_number[:40]}",
-        f"실패 단계: {event.stage[:120] or '확인 필요'}",
-        f"커밋: {event.commit[:80] or '확인 필요'}",
-        f"롤백 판단: {rollback}",
-        "다음 확인: Jenkins 콘솔의 마지막 오류와 /health 상태 확인",
-    ]
+        lines.extend(outcomes[event.rollback_result])
+    elif event.rollback_result in skipped:
+        lines.extend([
+            "🔴 **자동 롤백 생략**",
+            f"**이유** · {skipped[event.rollback_result]}",
+            "**다음 확인** · Jenkins 콘솔의 마지막 오류와 /health 확인",
+        ])
+    else:
+        status = "🟡 **수동 승인 대기**" if rollback_allowed(event) else "🔴 **자동 롤백 미실행**"
+        lines.extend([status, "**다음 확인** · Jenkins 콘솔과 /health 확인"])
     return "\n".join(lines)
+
+
+def render_controlled_deployment_analysis() -> str:
+    return (
+        "\n\n# SlotLock 배포 장애 분석\n"
+        "## 가능한 원인\n"
+        "- 통제 실험에서 새 버전 기동 후 스모크 검사를 실패로 처리했습니다.\n"
+        "## 확인할 로그\n"
+        "- Jenkins의 Deploy Backend 단계와 자동 롤백 결과\n"
+        "## 권장 조치\n"
+        "- Jenkins 콘솔에서 실험 결과와 복구 후 검사 기록을 확인하세요."
+    )
 
 
 def valid_discord_signature(body: bytes, timestamp: str, signature: str) -> bool:
@@ -454,7 +490,8 @@ async def deployment_event(event: DeploymentEvent, authorization: str = Header(d
 
     async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
         report = render_deployment_report(event)
-        analysis = await analyze_deployment(client, event)
+        analysis = (render_controlled_deployment_analysis() if event.controlled_experiment
+                    else await analyze_deployment(client, event))
         message = (report + analysis)[:1900]
         allowed = rollback_allowed(event)
         delivery = await deliver(client, message, allow_rollback=allowed)
