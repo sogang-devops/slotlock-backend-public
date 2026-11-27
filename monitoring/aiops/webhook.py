@@ -196,38 +196,23 @@ def trim_logs(logs: dict[str, list[str]], max_chars: int = MAX_LOG_CHARS) -> dic
 
 
 def render_report(alert_names: str, diagnosis, remediation=None) -> str:
+    recovered = remediation is not None and remediation.status == "executed"
+    status = "🟢 복구 확인" if recovered else "🔎 진단"
+    facts = " · ".join(str(item) for item in diagnosis.facts[:3])[:350]
+    action = str(diagnosis.checks[0])[:240] if diagnosis.checks else "Grafana에서 알림 발생 시각의 지표 확인"
     lines = [
-        "**🚨 SlotLock 장애 감지**",
-        f"> `{alert_names[:250]}`",
-        "",
-        "**판단**",
-        f"- {diagnosis.title}",
-        f"- 진단 확신도: **{diagnosis.confidence}**",
+        f"**[DEV] {status} · {diagnosis.title}**",
+        f"**감지 항목** · {alert_names[:180]}",
+        f"**근거** · {facts or '확인된 관측값 없음'}",
+        f"**권장 조치** · {action}",
     ]
-    for heading, items in (("감지 근거", diagnosis.facts), ("확인하지 못한 항목", diagnosis.missing)):
-        if items:
-            lines += ["", f"**{heading}**", *[f"- {item}" for item in items]]
-    if remediation:
-        status = {
-            "executed": "✅ 복구 완료",
-            "planned": "🟡 복구 예정",
-            "dry_run": "🧪 모의 실행",
-            "skipped": "⏭️ 자동 복구 생략",
-            "blocked": "⛔ 자동 복구 차단",
-            "failed": "❌ 자동 복구 실패",
-        }.get(remediation.status, remediation.status)
-        lines += ["", "**자동 복구**", f"- 결과: **{status}**"]
-        if remediation.action:
-            action = "서비스 기동" if remediation.action == "up" else "서비스 재시작" if remediation.action == "restart" else remediation.action
-            lines.append(f"- 실행 작업: **{action}**")
-        if remediation.service:
-            lines.append(f"- 대상: `{remediation.service}`")
-        if remediation.verification:
-            lines.append(f"- 복구 검증: **{remediation.verification}**")
-        if remediation.reason:
-            lines.append(f"- 설명: {remediation.reason}")
-    if diagnosis.checks:
-        lines += ["", "**추가 확인 사항**", *[f"- {item}" for item in diagnosis.checks]]
+    if remediation and remediation.status in {"executed", "failed", "blocked"}:
+        result = {"executed": "복구 완료", "failed": "실패", "blocked": "차단"}[remediation.status]
+        operation = {"up": "서비스 기동", "restart": "서비스 재시작"}.get(remediation.action, remediation.action)
+        details = " · ".join(str(item) for item in (result, operation, remediation.service, remediation.verification or remediation.reason) if item)
+        lines.append(f"**복구 결과** · {details[:300]}")
+    if diagnosis.missing:
+        lines.append(f"**미확인** · {str(diagnosis.missing[0])[:150]}")
     return "\n".join(lines)
 
 
@@ -473,9 +458,11 @@ async def webhook(payload: Notification, authorization: str = Header(default="")
         remediation = await execute(choose(diagnosis), diagnosis)
         report = render_report(names, diagnosis, remediation)
         analysis = await analyze(client, diagnosis, aggregate, logs)
-        if len(report) + len(analysis) > 1900:  # Discord 글자 수 한도: 진단 쪽을 줄여 Claude 분석이 잘리지 않게 한다
-            report = report[: max(0, 1900 - len(analysis) - 1)] + "…"
-        report += analysis
+        for line in analysis.splitlines():
+            label, _, candidate = line.strip().partition(":")
+            if label == "근본 원인 후보" and candidate.strip():
+                report += f"\n**Claude 원인 후보** · {candidate.strip()[:180]}"
+                break
         # 일반 모니터링 알림은 배포 회귀 여부를 증명하지 못한다. 따라서 롤백 버튼을 보내지 않는다.
         delivery = await deliver(client, report, allow_rollback=False)
     return {
