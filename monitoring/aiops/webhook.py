@@ -272,11 +272,19 @@ async def deliver(client, message: str, allow_rollback: bool = False) -> str:
         bot_token = os.environ.get("DISCORD_BOT_TOKEN", "")
         # Incoming webhook messages cannot own an application component interaction.
         # When rollback approval is enabled, use the application's bot instead.
+        team_delivery_failed = False
         if allow_rollback and buttons_enabled and bot_token:
+            approval_url = os.environ.get("DISCORD_ROLLBACK_WEBHOOK_URL") or discord_url
+            if approval_url != discord_url:
+                try:
+                    notification = await client.post(discord_url, json=payload, timeout=5)
+                    notification.raise_for_status()
+                except httpx.HTTPError:
+                    team_delivery_failed = True
             payload["components"] = [{"type": 1, "components": [{
                 "type": 2, "style": 4, "label": "이전 배포로 롤백", "custom_id": "slotlock:rollback",
             }]}]
-            webhook = await client.get(discord_url, timeout=5)
+            webhook = await client.get(approval_url, timeout=5)
             webhook.raise_for_status()
             channel_id = str(webhook.json().get("channel_id", ""))
             if not channel_id:
@@ -292,7 +300,7 @@ async def deliver(client, message: str, allow_rollback: bool = False) -> str:
         response.raise_for_status()
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return "failed"
-    return "sent"
+    return "failed" if team_delivery_failed else "sent"
 
 
 async def analyze_deployment(client, event: DeploymentEvent) -> str:
