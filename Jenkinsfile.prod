@@ -3,6 +3,26 @@
 //   RELEASE_ENV 파라미터로 받아, 같은 이미지 다이제스트를 PROD에 배포한다.
 // - 배포 조건: STG에서 검증된 백엔드 커밋이 RELEASE_TAG(main의 릴리스 태그)에 포함되어 있을 것
 // - 배포·롤백 모두 Jenkins input으로 사람이 승인해야 진행된다.
+// - Blue/Green: 대기 색에 띄워 검증 → edge Nginx 전환 → 관찰(OBSERVE_MINUTES) → 직전 색 정리
+//   관찰 중 롤백 기준을 넘으면 직전 색으로 자동 전환하고 빌드를 실패 처리한다.
+
+// deploy-node-4에서 원격 스크립트를 실행하고, 출력을 logFile에 이어 쓴다 (Discord 알림이 읽는다).
+def prodSsh(String remoteScript, String logFile) {
+    sshagent(credentials: ['slotlock-prod-app-ssh']) {
+        withCredentials([file(credentialsId: 'slotlock-prod-known-hosts', variable: 'PROD_KNOWN_HOSTS')]) {
+            withEnv(["REMOTE_SCRIPT=${remoteScript}", "LOG_FILE=${logFile}"]) {
+                sh '''#!/bin/bash
+                    set -euo pipefail
+                    ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \\
+                        -o UserKnownHostsFile="$PROD_KNOWN_HOSTS" -o ConnectTimeout=10 \\
+                        -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \\
+                        -- "$PROD_APP_SSH" "$REMOTE_SCRIPT" 2>&1 | tee -a "$LOG_FILE"
+                '''
+            }
+        }
+    }
+}
+
 pipeline {
     agent any
 
@@ -13,6 +33,8 @@ pipeline {
                description: 'deploy일 때 필수. main에 붙인 릴리스 태그 (예: v1.0.0)')
         text(name: 'RELEASE_ENV', defaultValue: '',
              description: 'deploy일 때 필수. STG 빌드 아티팩트 release.env 내용(5줄)을 그대로 붙여넣기')
+        string(name: 'OBSERVE_MINUTES', defaultValue: '10',
+               description: 'deploy일 때 전환 후 관찰 시간(분). 이 동안 직전 색을 켜 두고, 이상이 있으면 자동 롤백한다.')
     }
 
     options {
@@ -86,8 +108,10 @@ pipeline {
                             echo "release 브랜치를 main에 병합하고 태그를 붙였는지 확인하세요." >&2
                             exit 1
                         fi
-                        test -f deploy/prod/app.compose.yml
-                        test -f deploy/prod/deploy.sh
+                        for f in app.compose.yml edge.compose.yml edge/edge.conf \
+                                 lib.sh deploy.sh rollback.sh observe.sh finalize.sh; do
+                            test -f "deploy/prod/$f"
+                        done
                     '''
                 }
                 dir('gw') {
@@ -100,10 +124,14 @@ pipeline {
                 }
                 sh '''#!/bin/bash
                     set -euo pipefail
-                    cp src/deploy/prod/app.compose.yml src/deploy/prod/deploy.sh bundle/
+                    cd src/deploy/prod
+                    cp app.compose.yml edge.compose.yml lib.sh deploy.sh rollback.sh observe.sh finalize.sh ../../../bundle/
+                    mkdir -p ../../../bundle/edge
+                    cp edge/edge.conf ../../../bundle/edge/
+                    cd ../../..
                     cp gw/conf.d/*.conf bundle/conf.d/
-                    chmod +x bundle/deploy.sh
-                    ls -la bundle bundle/conf.d
+                    chmod +x bundle/*.sh
+                    ls -la bundle bundle/conf.d bundle/edge
                 '''
             }
         }
@@ -111,7 +139,12 @@ pipeline {
         stage('Approve deploy') {
             when { expression { params.ACTION == 'deploy' } }
             steps {
-                input message: """PROD(deploy-node-4)에 배포할까요?
+                script {
+                    if (!(params.OBSERVE_MINUTES ==~ /[1-9][0-9]?/)) {
+                        error('OBSERVE_MINUTES must be 1-99.')
+                    }
+                }
+                input message: """PROD(deploy-node-4)에 Blue/Green 배포할까요?
 태그: ${params.RELEASE_TAG}
 백엔드 커밋: ${env.BACKEND_SHA}
 프론트엔드 커밋: ${env.FRONTEND_SHA}
@@ -145,38 +178,67 @@ WEB 이미지: ${env.WEB_IMAGE}""", ok: '배포 승인'
             }
         }
 
+        // 전환 후 관찰. 직전 색은 켜져 있으므로 실패 시 롤백은 수 초 안에 끝난다.
+        stage('Observe') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                prodSsh('''
+                    set -eu
+                    root="$HOME/slotlock-prod"
+                    here=$(readlink -f "$root/current")
+                    if bash "$here/observe.sh" "$root" ''' + params.OBSERVE_MINUTES + '''; then
+                        exit 0
+                    fi
+                    echo "관찰 구간에서 롤백 기준을 넘었습니다. 직전 릴리스로 자동 롤백합니다." >&2
+                    bash "$here/rollback.sh" "$root"
+                    bash "$here/finalize.sh" "$root"
+                    exit 1
+                ''', 'prod-deploy.log')
+            }
+        }
+
+        stage('Finalize') {
+            when { expression { params.ACTION == 'deploy' } }
+            steps {
+                prodSsh('''
+                    set -eu
+                    root="$HOME/slotlock-prod"
+                    bash "$(readlink -f "$root/current")/finalize.sh" "$root"
+                ''', 'prod-deploy.log')
+            }
+        }
+
         stage('Approve rollback') {
             when { expression { params.ACTION == 'rollback' } }
             steps {
                 deleteDir()
-                input message: 'PROD(deploy-node-4)를 직전 릴리스로 되돌릴까요? DB 스키마는 되돌리지 않습니다.', ok: '롤백 승인'
+                input message: 'PROD(deploy-node-4)를 직전 릴리스로 되돌릴까요? 트래픽을 직전 릴리스 색으로 전환합니다. DB 스키마는 되돌리지 않습니다.', ok: '롤백 승인'
             }
         }
 
         stage('Rollback deploy-node-4') {
             when { expression { params.ACTION == 'rollback' } }
             steps {
-                sshagent(credentials: ['slotlock-prod-app-ssh']) {
-                    withCredentials([file(credentialsId: 'slotlock-prod-known-hosts', variable: 'PROD_KNOWN_HOSTS')]) {
-                        sh '''#!/bin/bash
-                            set -euo pipefail
-                            ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \\
-                                -o UserKnownHostsFile="$PROD_KNOWN_HOSTS" -o ConnectTimeout=10 \\
-                                -- "$PROD_APP_SSH" '
-                                    set -eu
-                                    root="$HOME/slotlock-prod"
-                                    prev=$(readlink "$root/previous" || true)
-                                    if [ -z "$prev" ] || [ ! -d "$prev" ]; then
-                                        echo "되돌릴 직전 릴리스가 없습니다." >&2
-                                        exit 1
-                                    fi
-                                    echo "current: $(basename "$(readlink "$root/current")") -> rollback: $(basename "$prev")"
-                                    cat "$prev/release.env"
-                                    bash "$prev/deploy.sh" "$root" "$prev"
-                                ' 2>&1 | tee prod-rollback.log
-                        '''
-                    }
-                }
+                prodSsh('''
+                    set -eu
+                    root="$HOME/slotlock-prod"
+                    here=$(readlink -f "$root/current")
+                    if [ -f "$here/rollback.sh" ]; then
+                        # Blue/Green: 직전 릴리스를 대기 색으로 올리고 전환한 뒤, 내린 색을 정리한다.
+                        bash "$here/rollback.sh" "$root"
+                        bash "$here/finalize.sh" "$root"
+                        exit 0
+                    fi
+                    # Blue/Green 도입 전 릴리스가 current인 경우: 기존 방식으로 되돌린다.
+                    prev=$(readlink "$root/previous" || true)
+                    if [ -z "$prev" ] || [ ! -d "$prev" ]; then
+                        echo "되돌릴 직전 릴리스가 없습니다." >&2
+                        exit 1
+                    fi
+                    echo "current: $(basename "$here") -> rollback: $(basename "$prev")"
+                    cat "$prev/release.env"
+                    bash "$prev/deploy.sh" "$root" "$prev"
+                ''', 'prod-rollback.log')
             }
         }
     }
@@ -194,14 +256,34 @@ WEB 이미지: ${env.WEB_IMAGE}""", ok: '배포 승인'
     }
 }
 
+// 배포·롤백 로그에서 deploy.sh / observe.sh가 남긴 문구로 실패 후 상태를 알려준다.
+def recoveryNote(String status, String logFile) {
+    if (status != '실패' || !fileExists(logFile)) {
+        return ''
+    }
+    def log = readFile(logFile)
+    if (log.contains('직전 릴리스로 자동 롤백합니다')) {
+        return '\n관찰 구간 이상 감지 · 직전 릴리스로 자동 롤백 · DB 스키마 유지'
+    }
+    if (log.contains('그대로 서비스 중입니다')) {
+        return '\n새 버전 검증 실패 · 기존 버전이 계속 서비스 중'
+    }
+    if (log.contains('트래픽을 ')) {
+        return '\n전환 직후 실패 · 직전 버전으로 트래픽 되돌림 · DB 스키마 유지'
+    }
+    if (log.contains('Previous production application restored; database schema was preserved.')) {
+        return '\n직전 앱 복구 확인 · DB 스키마 유지'
+    }
+    return ''
+}
+
 def notifyDiscord(String status) {
     try {
         withCredentials([string(credentialsId: 'slotlock-prod-discord-webhook', variable: 'DISCORD_WEBHOOK_URL')]) {
             def action = params.ACTION == 'rollback' ? '롤백' : '배포'
             def tag = params.ACTION == 'deploy' && (params.RELEASE_TAG ==~ /v[0-9]+\.[0-9]+\.[0-9]+/) ? " (${params.RELEASE_TAG})" : ''
             def logFile = params.ACTION == 'rollback' ? 'prod-rollback.log' : 'prod-deploy.log'
-            def recovery = status == '실패' && fileExists(logFile) &&
-                readFile(logFile).contains('Previous production application restored; database schema was preserved.') ? '\n직전 앱 복구 확인 · DB 스키마 유지' : ''
+            def recovery = recoveryNote(status, logFile)
             def message = "[PROD] ${action} ${status}${tag}${recovery}\n${env.BUILD_URL}"
             def payload = groovy.json.JsonOutput.toJson([content: message, allowed_mentions: [parse: []]])
             withEnv(["DISCORD_PAYLOAD=${payload}"]) {
