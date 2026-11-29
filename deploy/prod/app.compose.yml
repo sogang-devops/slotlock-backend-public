@@ -1,4 +1,7 @@
-name: slotlock-prod-app
+# PROD 앱 (색상별). 프로젝트 이름: slotlock-prod-blue / slotlock-prod-green
+# lib.sh의 color_compose가 COLOR, COLOR_HTTP_PORT, GATEWAY_CONF_DIR를 넘긴다.
+# 색마다 gateway·api·web이 자기 네트워크 안에서 서로를 찾으므로 gateway 설정(conf.d)은 그대로 쓴다.
+# 외부 트래픽은 edge(edge.compose.yml)가 받아 gateway-blue 또는 gateway-green으로 넘긴다.
 
 x-api: &api
   image: "${API_IMAGE:?Set API_IMAGE in release.env}"
@@ -14,6 +17,7 @@ services:
         aliases: [slotlock-backend-api-1]
       data-link:
 
+  # 활성 색에서만 실행한다. deploy.sh가 전환 시점에 옮긴다.
   no-show-worker:
     <<: *api
     command: ["python", "scripts/no_show_worker.py"]
@@ -29,12 +33,20 @@ services:
   gateway:
     image: nginx:1.27-alpine
     restart: unless-stopped
+    # 전환 전 스모크 테스트용. deploy-node-4 내부에서만 접근한다 (blue 8081, green 8082).
     ports:
-      - "${PROD_HTTP_BIND:-127.0.0.1}:${PROD_HTTP_PORT:-80}:80"
+      - "127.0.0.1:${COLOR_HTTP_PORT:?Set COLOR_HTTP_PORT}:80"
     volumes:
-      - ./conf.d:/etc/nginx/conf.d:ro
+      - "${GATEWAY_CONF_DIR:?Set GATEWAY_CONF_DIR}:/etc/nginx/conf.d:ro"
+    networks:
+      default:
+      edge:
+        aliases: ["gateway-${COLOR:?Set COLOR}"]
 
 networks:
   data-link:
     name: slotlock-prod-data-link
+    external: true
+  edge:
+    name: slotlock-prod-edge
     external: true

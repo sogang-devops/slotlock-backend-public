@@ -1,0 +1,20 @@
+# PROD 진입 Nginx (edge). 배포와 상관없이 항상 떠 있다.
+# deploy.sh가 $root/edge/에 이 파일과 conf.d/edge.conf를 설치하고, active/active.conf를 써서 전환한다.
+name: slotlock-prod-edge
+
+services:
+  edge:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "${PROD_HTTP_BIND:-127.0.0.1}:${PROD_HTTP_PORT:-80}:80"
+    volumes:
+      - ./conf.d:/etc/nginx/conf.d:ro
+      # 파일이 아니라 디렉터리를 마운트해야 active.conf 교체(rename)가 컨테이너에 보인다.
+      - ./active:/etc/nginx/active:ro
+    networks: [edge]
+
+networks:
+  edge:
+    name: slotlock-prod-edge
+    external: true
