@@ -281,11 +281,25 @@ def notifyDiscord(String status) {
     try {
         withCredentials([string(credentialsId: 'slotlock-prod-discord-webhook', variable: 'DISCORD_WEBHOOK_URL')]) {
             def action = params.ACTION == 'rollback' ? '롤백' : '배포'
-            def tag = params.ACTION == 'deploy' && (params.RELEASE_TAG ==~ /v[0-9]+\.[0-9]+\.[0-9]+/) ? " (${params.RELEASE_TAG})" : ''
+            def tag = params.ACTION == 'deploy' && (params.RELEASE_TAG ==~ /v[0-9]+\.[0-9]+\.[0-9]+/) ? params.RELEASE_TAG : ''
             def logFile = params.ACTION == 'rollback' ? 'prod-rollback.log' : 'prod-deploy.log'
-            def recovery = recoveryNote(status, logFile)
-            def message = "[PROD] ${action} ${status}${tag}${recovery}\n${env.BUILD_URL}"
-            def payload = groovy.json.JsonOutput.toJson([content: message, allowed_mentions: [parse: []]])
+            def recovery = recoveryNote(status, logFile).trim()
+            def fields = [
+                [name: 'Job', value: "SlotLock-Prod #${env.BUILD_NUMBER}".toString(), inline: true]
+            ]
+            if (tag) {
+                fields.add([name: 'Tag', value: tag, inline: true])
+            }
+            if (recovery) {
+                fields.add([name: '복구 결과', value: recovery, inline: false])
+            }
+            def card = [
+                title: "[PROD] SlotLock ${action} ${status}".toString(),
+                url: env.BUILD_URL,
+                color: status == '성공' ? 3066993 : 15158332,
+                fields: fields
+            ]
+            def payload = groovy.json.JsonOutput.toJson([embeds: [card], allowed_mentions: [parse: []]])
             withEnv(["DISCORD_PAYLOAD=${payload}"]) {
                 sh(label: 'Send Discord notification', script: '''#!/bin/sh
                     set +x
