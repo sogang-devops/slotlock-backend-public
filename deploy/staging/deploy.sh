@@ -32,6 +32,7 @@ smoke() {
             [[ $(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' \
                 -H "Authorization: Bearer $(openssl rand -hex 16)" "$url/api/auth/me") == 401 ]]; then
             compose "$release" ps --status running --services | grep -qx no-show-worker || return 1
+            compose "$release" ps --status running --services | grep -qx end-reminder-worker || return 1
             # A cache failure alone may still leave /health green.
             compose "$release" exec -T api python -c '
 from sqlalchemy import text

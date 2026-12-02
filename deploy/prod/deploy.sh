@@ -91,7 +91,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # 지난 배포에서 남은 워커가 대기 색에 있으면 지운다.
-color_compose "$target" "$candidate" rm -sf no-show-worker >/dev/null 2>&1 || true
+color_compose "$target" "$candidate" rm -sf no-show-worker end-reminder-worker >/dev/null 2>&1 || true
 color_compose "$target" "$candidate" up -d --no-build --remove-orphans api web gateway
 smoke_color "$target" "$candidate"
 

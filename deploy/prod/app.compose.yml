@@ -23,6 +23,14 @@ services:
     command: ["python", "scripts/no_show_worker.py"]
     networks: [default, data-link]
 
+  # 활성 색에서만 실행한다 (no-show-worker와 같이 옮긴다).
+  # 예약 종료 30·10분 전 Web Push 알림. VAPID 키(app.env)가 없으면 대기만 한다.
+  # 이 스크립트가 없는 예전 이미지로 롤백하면 재시작을 반복하지 않고 대기한다.
+  end-reminder-worker:
+    <<: *api
+    command: ["sh", "-c", "if [ -f scripts/end_reminder_worker.py ]; then exec python scripts/end_reminder_worker.py; else echo 'end-reminder-worker: 이 이미지에는 퇴실 알림 워커가 없어 대기합니다'; exec sleep infinity; fi"]
+    networks: [default, data-link]
+
   web:
     image: "${WEB_IMAGE:?Set WEB_IMAGE in release.env}"
     restart: unless-stopped
