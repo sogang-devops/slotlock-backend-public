@@ -51,6 +51,9 @@ services:
       DB_MAX_OVERFLOW: "${DB_MAX_OVERFLOW:-20}"
       DB_POOL_TIMEOUT: "${DB_POOL_TIMEOUT:-5}"
       SPACES_CACHE_TTL_SECONDS: "${SPACES_CACHE_TTL_SECONDS:-30}"
+      VAPID_PUBLIC_KEY: "${VAPID_PUBLIC_KEY:-}"
+      VAPID_PRIVATE_KEY: "${VAPID_PRIVATE_KEY:-}"
+      VAPID_SUBJECT: "${VAPID_SUBJECT:-mailto:slotlock@example.com}"
     ports:
       - "8000:8000"
     depends_on:
@@ -69,6 +72,25 @@ services:
       REDIS_URL: redis://redis:6379/0
       REDIS_ENABLED: "${REDIS_ENABLED:-true}"
       SECRET_KEY: "${SECRET_KEY:?SECRET_KEY is required}"
+    depends_on:
+      api:
+        condition: service_started
+
+  # 예약 종료 30·10분 전 Web Push 알림. VAPID 키가 없으면 대기만 한다.
+  end-reminder-worker:
+    build: .
+    image: slotlock-backend-api:latest
+    restart: unless-stopped
+    command: ["python", "scripts/end_reminder_worker.py"]
+    environment:
+      DATABASE_URL: "postgresql+psycopg2://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:?POSTGRES_DB is required}"
+      REDIS_URL: redis://redis:6379/0
+      REDIS_ENABLED: "${REDIS_ENABLED:-true}"
+      SECRET_KEY: "${SECRET_KEY:?SECRET_KEY is required}"
+      VAPID_PUBLIC_KEY: "${VAPID_PUBLIC_KEY:-}"
+      VAPID_PRIVATE_KEY: "${VAPID_PRIVATE_KEY:-}"
+      VAPID_SUBJECT: "${VAPID_SUBJECT:-mailto:slotlock@example.com}"
+      END_REMINDER_MINUTES: "${END_REMINDER_MINUTES:-30,10}"
     depends_on:
       api:
         condition: service_started
