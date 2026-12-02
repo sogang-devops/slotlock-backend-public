@@ -11,8 +11,8 @@
 #
 # 컨테이너 구성
 #   slotlock-prod-edge       edge Nginx. 외부 포트(PROD_HTTP_BIND:PROD_HTTP_PORT)를 잡고 활성 색으로 프록시
-#   slotlock-prod-blue       gateway(127.0.0.1:8081) + api + web + no-show-worker
-#   slotlock-prod-green      gateway(127.0.0.1:8082) + api + web + no-show-worker
+#   slotlock-prod-blue       gateway(127.0.0.1:8081) + api + web + no-show-worker + end-reminder-worker
+#   slotlock-prod-green      gateway(127.0.0.1:8082) + api + web + no-show-worker + end-reminder-worker
 #   노쇼 워커는 활성 색에서만 실행한다 (두 색에서 동시에 DB를 갱신하지 않도록).
 
 set -euo pipefail
@@ -204,13 +204,16 @@ assert Redis.from_url(get_settings().redis_url, socket_timeout=3).ping()
 
 start_worker() {
     local color=$1 release=$2
-    color_compose "$color" "$release" up -d --no-build no-show-worker
+    local running
+    color_compose "$color" "$release" up -d --no-build no-show-worker end-reminder-worker
     sleep 3
-    color_compose "$color" "$release" ps --status running --services | grep -qx no-show-worker
+    running=$(color_compose "$color" "$release" ps --status running --services)
+    grep -qx no-show-worker <<<"$running" && grep -qx end-reminder-worker <<<"$running"
 }
 
 stop_worker() {
     stop_project "slotlock-prod-$1" no-show-worker
+    stop_project "slotlock-prod-$1" end-reminder-worker
 }
 
 container_restarts() {

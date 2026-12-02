@@ -6,7 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
-from app.api import admin, auth, reservations, spaces
+from app.api import admin, auth, push, reservations, spaces
 from app.config import get_settings
 from app.database import SessionLocal
 from app.scripts.seed import seed_if_empty
@@ -59,6 +59,7 @@ def create_app() -> FastAPI:
     app.include_router(spaces.router, prefix="/api")
     app.include_router(reservations.router, prefix="/api")
     app.include_router(admin.router, prefix="/api")
+    app.include_router(push.router, prefix="/api")
 
     @app.get("/health", include_in_schema=False)
     def health():

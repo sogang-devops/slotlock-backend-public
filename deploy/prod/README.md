@@ -5,10 +5,10 @@ deploy-node-4 한 대에서 앱 스택을 두 벌(blue, green) 번갈아 띄우�
 | Compose 프로젝트 | 구성 | 포트 |
 | --- | --- | --- |
 | `slotlock-prod-edge` | edge Nginx (항상 실행) | `PROD_HTTP_BIND:PROD_HTTP_PORT` (기본 `127.0.0.1:80`) |
-| `slotlock-prod-blue` | gateway, api, web, no-show-worker | gateway `127.0.0.1:8081` |
-| `slotlock-prod-green` | gateway, api, web, no-show-worker | gateway `127.0.0.1:8082` |
+| `slotlock-prod-blue` | gateway, api, web, no-show-worker, end-reminder-worker | gateway `127.0.0.1:8081` |
+| `slotlock-prod-green` | gateway, api, web, no-show-worker, end-reminder-worker | gateway `127.0.0.1:8082` |
 
-노쇼 워커는 활성 색에서만 실행한다.
+노쇼 워커와 퇴실 알림 워커는 활성 색에서만 실행한다.
 
 ## 배포 흐름 (Jenkins `ACTION=deploy`)
 

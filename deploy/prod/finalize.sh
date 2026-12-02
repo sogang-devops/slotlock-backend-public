@@ -22,7 +22,7 @@ fi
 idle=$(other_color "$active")
 
 # 활성 색이 정상일 때만 대기 색을 내린다.
-for service in api web gateway no-show-worker; do
+for service in api web gateway no-show-worker end-reminder-worker; do
     if [[ -z $(project_containers "slotlock-prod-$active" "$service") ]]; then
         echo "활성 색 $active/$service 가 실행 중이 아니므로 $idle 을 그대로 둡니다." >&2
         exit 1
