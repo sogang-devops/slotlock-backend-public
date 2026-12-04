@@ -143,6 +143,26 @@ pipeline {
             }
         }
 
+        stage('SonarQube Analysis') {
+            steps {
+                script {
+                    def scannerHome = tool 'SonarScanner'
+                    withSonarQubeEnv('SonarQube') {
+                        withEnv(["SONAR_SCANNER_HOME=${scannerHome}"]) {
+                            sh '''
+                                "$SONAR_SCANNER_HOME/bin/sonar-scanner" \\
+                                    -Dsonar.projectKey=slotlock-backend-dev \\
+                                    -Dsonar.sources=app,alembic,scripts,monitoring/aiops \\
+                                    -Dsonar.exclusions=monitoring/aiops/test_*.py \\
+                                    -Dsonar.tests=tests,monitoring/aiops \\
+                                    -Dsonar.test.inclusions=tests/**/*.py,monitoring/aiops/test_*.py
+                            '''
+                        }
+                    }
+                }
+            }
+        }
+
         stage('Mark rollback experiment image') {
             when {
                 expression { params.ROLLBACK_EXPERIMENT == 'controlled_health_failure' }
