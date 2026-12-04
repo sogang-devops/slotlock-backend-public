@@ -157,6 +157,7 @@ pipeline {
                             sh '''
                                 "$SONAR_SCANNER_HOME/bin/sonar-scanner" \\
                                     -Dsonar.projectKey=slotlock-backend-dev \\
+                                    -Dsonar.python.version=3.12 \\
                                     -Dsonar.python.coverage.reportPaths=.sonar-coverage.xml \\
                                     -Dsonar.sources=app,alembic,scripts,monitoring/aiops \\
                                     -Dsonar.exclusions=monitoring/aiops/test_*.py \\

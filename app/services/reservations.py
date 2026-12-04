@@ -70,7 +70,7 @@ def _daily_used_minutes(db: Session, user_id: int, day_local: datetime) -> int:
     return sum(int((row.end_at - row.start_at).total_seconds() // 60) for row in rows)
 
 
-def _ensure_within_operating_hours(db: Session, space: Space, start_at: datetime, end_at: datetime) -> None:
+def _ensure_within_operating_hours(space: Space, start_at: datetime, end_at: datetime) -> None:
     if start_at.date() != end_at.date():
         raise HTTPException(status_code=400, detail="Reservation must start and end on the same day")
 
@@ -138,7 +138,7 @@ def create_reservation(
             detail=f"party_size must be between 1 and this space's capacity ({space.capacity})",
         )
 
-    _ensure_within_operating_hours(db, space, start_at, end_at)
+    _ensure_within_operating_hours(space, start_at, end_at)
     _ensure_realtime_seat_booking(space, start_at, end_at)
 
     if settings.daily_reservation_limit_minutes is not None:
@@ -199,7 +199,7 @@ def create_admin_block(
     if not space or space.status != SpaceStatus.ACTIVE:
         raise HTTPException(status_code=404, detail="Space not found")
 
-    _ensure_within_operating_hours(db, space, start_at, end_at)
+    _ensure_within_operating_hours(space, start_at, end_at)
 
     block = Reservation(
         user_id=admin.id,
