@@ -50,7 +50,8 @@ class Settings(BaseSettings):
     # 종료 몇 분 전에 알릴지 (쉼표 구분)
     end_reminder_minutes: str = "30,10"
 
-    cors_origins: str = "http://localhost:5173,http://localhost:3000,http://web:80"
+    # Cross-origin clients must be explicitly allowed by CORS_ORIGINS.
+    cors_origins: str = ""
 
 
 @lru_cache
