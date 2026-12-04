@@ -197,6 +197,28 @@ def trim_logs(logs: dict[str, list[str]], max_chars: int = MAX_LOG_CHARS) -> dic
     return trimmed
 
 
+def _render_remediation(remediation) -> list[str]:
+    status = {
+        "executed": "✅ 복구 완료",
+        "planned": "🟡 복구 예정",
+        "dry_run": "🧪 모의 실행",
+        "skipped": "⏭️ 자동 복구 생략",
+        "blocked": "⛔ 자동 복구 차단",
+        "failed": "❌ 자동 복구 실패",
+    }.get(remediation.status, remediation.status)
+    lines = ["", "**자동 복구**", f"- 결과: **{status}**"]
+    if remediation.action:
+        action = {"up": "서비스 기동", "restart": "서비스 재시작"}.get(remediation.action, remediation.action)
+        lines.append(f"- 실행 작업: **{action}**")
+    if remediation.service:
+        lines.append(f"- 대상: `{remediation.service}`")
+    if remediation.verification:
+        lines.append(f"- 복구 검증: **{remediation.verification}**")
+    if remediation.reason:
+        lines.append(f"- 설명: {remediation.reason}")
+    return lines
+
+
 def render_report(alert_names: str, diagnosis, remediation=None) -> str:
     lines = [
         "**🚨 SlotLock 장애 감지**",
@@ -210,24 +232,7 @@ def render_report(alert_names: str, diagnosis, remediation=None) -> str:
         if items:
             lines += ["", f"**{heading}**", *[f"- {item}" for item in items]]
     if remediation:
-        status = {
-            "executed": "✅ 복구 완료",
-            "planned": "🟡 복구 예정",
-            "dry_run": "🧪 모의 실행",
-            "skipped": "⏭️ 자동 복구 생략",
-            "blocked": "⛔ 자동 복구 차단",
-            "failed": "❌ 자동 복구 실패",
-        }.get(remediation.status, remediation.status)
-        lines += ["", "**자동 복구**", f"- 결과: **{status}**"]
-        if remediation.action:
-            action = "서비스 기동" if remediation.action == "up" else "서비스 재시작" if remediation.action == "restart" else remediation.action
-            lines.append(f"- 실행 작업: **{action}**")
-        if remediation.service:
-            lines.append(f"- 대상: `{remediation.service}`")
-        if remediation.verification:
-            lines.append(f"- 복구 검증: **{remediation.verification}**")
-        if remediation.reason:
-            lines.append(f"- 설명: {remediation.reason}")
+        lines.extend(_render_remediation(remediation))
     if diagnosis.checks:
         lines += ["", "**추가 확인 사항**", *[f"- {item}" for item in diagnosis.checks]]
     return "\n".join(lines)
