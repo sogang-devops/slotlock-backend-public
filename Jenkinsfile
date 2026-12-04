@@ -147,7 +147,7 @@ pipeline {
             steps {
                 script {
                     def scannerHome = tool 'SonarScanner'
-                    withSonarQubeEnv('SonarQube') {
+                    withSonarQubeEnv('sonarqube') {
                         withEnv(["SONAR_SCANNER_HOME=${scannerHome}"]) {
                             sh '''
                                 "$SONAR_SCANNER_HOME/bin/sonar-scanner" \\
