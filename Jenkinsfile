@@ -121,11 +121,15 @@ pipeline {
                     docker compose -p "$CI_PROJECT" --env-file .env $CI_FILES exec -T db \
                         psql -U slotlock -d slotlock -c "CREATE DATABASE slotlock_test" || true
 
+                    docker compose -p "$CI_PROJECT" --env-file .env $CI_FILES exec -T db \\
+                        psql -v ON_ERROR_STOP=1 -U slotlock -d slotlock -c "CREATE DATABASE slotlock_migration_test"
+
                     docker compose -p "$CI_PROJECT" --env-file .env $CI_FILES exec -T api sh -c '
                         pip install --no-cache-dir python-dotenv "coverage==7.6.10" &&
-                        printf "[run]\\nrelative_files = True\\nsource = app\\n" > /tmp/slotlock-coveragerc &&
+                        printf "[run]\\nrelative_files = True\\ninclude = app/*,alembic/*\\n" > /tmp/slotlock-coveragerc &&
                         export COVERAGE_RCFILE=/tmp/slotlock-coveragerc &&
-                        TEST_DATABASE_URL="${DATABASE_URL%/slotlock}/slotlock_test" coverage run -m pytest -v &&
+                        DATABASE_URL="${DATABASE_URL%/slotlock}/slotlock_migration_test" coverage run -m alembic upgrade head &&
+                        TEST_DATABASE_URL="${DATABASE_URL%/slotlock}/slotlock_test" coverage run --append -m pytest -v &&
                         coverage xml -o /tmp/slotlock-coverage.xml
                     '
                     docker compose -p "$CI_PROJECT" --env-file .env $CI_FILES cp \\
