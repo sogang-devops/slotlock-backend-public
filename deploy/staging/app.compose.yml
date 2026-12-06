@@ -8,7 +8,14 @@ x-api: &api
 services:
   api:
     <<: *api
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    # 워커 수는 app.env 의 WEB_CONCURRENCY 로 정한다 (uvicorn 이 --workers 기본값으로 읽는다. 없으면 1).
+    # 여러 워커의 /metrics 를 합쳐 보여주려면 시작할 때 비운 PROMETHEUS_MULTIPROC_DIR 가 있어야 한다.
+    environment:
+      PROMETHEUS_MULTIPROC_DIR: /tmp/prometheus-multiproc
+    command:
+      - sh
+      - -c
+      - 'rm -rf "$$PROMETHEUS_MULTIPROC_DIR" && mkdir -p "$$PROMETHEUS_MULTIPROC_DIR" && exec uvicorn app.main:app --host 0.0.0.0 --port 8000'
     networks:
       default:
         aliases: [slotlock-backend-api-1]

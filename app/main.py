@@ -5,10 +5,11 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from app.api import admin, auth, push, reservations, spaces
 from app.config import get_settings
-from app.database import SessionLocal
+from app.database import SessionLocal, engine
 from app.scripts.seed import seed_if_empty
 from prometheus_fastapi_instrumentator import Instrumentator  # ← 추가
 
@@ -16,15 +17,24 @@ from prometheus_fastapi_instrumentator import Instrumentator  # ← 추가
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("slotlock")
 
+# uvicorn --workers 로 여러 프로세스가 동시에 뜨면 시드가 겹쳐 실행돼 빈 DB 에서 PK 충돌로 워커가 기동에 실패한다.
+SEED_LOCK_KEY = 40220001
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     settings = get_settings()
-    db = SessionLocal()
-    try:
-        seed_if_empty(db)
-    finally:
-        db.close()
+    # 시드는 여러 번 commit 하므로 세션과 별도 연결에서 세션 수준 잠금을 잡아 한 워커씩 실행한다.
+    with engine.connect() as lock_conn:
+        lock_conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": SEED_LOCK_KEY})
+        try:
+            db = SessionLocal()
+            try:
+                seed_if_empty(db)
+            finally:
+                db.close()
+        finally:
+            lock_conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": SEED_LOCK_KEY})
     logger.info("SlotLock ready (debug=%s)", settings.debug)
     yield
 
