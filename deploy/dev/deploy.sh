@@ -19,7 +19,8 @@ running_image() {
 smoke() {
     local expected=$1
     for attempt in {1..10}; do
-        if health && [[ $(running_image api) == "$expected" && $(running_image no-show-worker) == "$expected" ]]; then
+        if health && [[ $(running_image api) == "$expected" && $(running_image no-show-worker) == "$expected" &&
+            $(running_image end-reminder-worker) == "$expected" ]]; then
             return 0
         fi
         sleep 3
@@ -72,7 +73,7 @@ deploy_backend() {
         return 224
     fi
     if docker image tag "$previous" "$IMAGE" &&
-        compose up -d --no-build --no-deps --pull never api no-show-worker &&
+        compose up -d --no-build --no-deps --pull never api no-show-worker end-reminder-worker &&
         smoke "$previous"; then
         echo 'DEV previous API and worker restored; smoke checks passed.'
         return 220

@@ -42,7 +42,16 @@ class Settings(BaseSettings):
     slot_minutes: int = 30
     checkin_grace_minutes: int = 15
 
-    cors_origins: str = "http://localhost:5173,http://localhost:3000,http://web:80"
+    # Web Push (예약 종료 전 알림). 키가 비어 있으면 알림 기능은 꺼진 상태로 동작한다.
+    # 키 생성: python scripts/gen_vapid_keys.py
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = "mailto:slotlock@example.com"
+    # 종료 몇 분 전에 알릴지 (쉼표 구분)
+    end_reminder_minutes: str = "30,10"
+
+    # Cross-origin clients must be explicitly allowed by CORS_ORIGINS.
+    cors_origins: str = ""
 
 
 @lru_cache

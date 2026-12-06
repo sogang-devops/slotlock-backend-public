@@ -11,6 +11,7 @@ Prometheus 의 job 이름과 컨테이너 이름 정규식은 환경변수로 �
 """
 import os
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 
 API_JOB = os.environ.get("API_JOB", "slotlock-api")
@@ -143,33 +144,115 @@ def classify(
     return diagnosis
 
 
+def _classify_without_prometheus(status: str, probe_fact: str, runtime: dict[str, bool] | None) -> Diagnosis:
+    if runtime is not None:
+        facts = [probe_fact, "배포 서버 Compose 상태를 SSH로 직접 확인"]
+        if runtime.get("api") is False:
+            return Diagnosis("process_down", "api 컨테이너가 중지되었거나 삭제됨", "높음", facts=facts + ["api 서비스 실행 중이 아님"], checks=DOCKER_CHECKS)
+        if runtime.get("api") and status == "read_timeout":
+            return Diagnosis("hang", "api 먹통 (프로세스는 살아 있으나 응답 없음)", "중간", facts=facts + ["api 서비스는 실행 중"], checks=["api 로그와 DB 연결 상태 확인", "응답이 계속 없으면 api 재시작"])
+        if runtime.get("db") is False or runtime.get("redis") is False:
+            down = [name for name in ("db", "redis") if runtime.get(name) is False]
+            return Diagnosis("dependency_down", f"{', '.join(down)} 서비스 중지", "높음", facts=facts + [f"실행 중이 아닌 서비스: {', '.join(down)}"], checks=["중지 서비스의 종료 코드와 로그 확인"])
+        if runtime.get("api") and runtime.get("no-show-worker") is False:
+            return Diagnosis("worker_down", "노쇼 워커가 중지됨 (api 는 정상)", "높음", facts=facts + ["no-show-worker 서비스 실행 중이 아님"], checks=["워커 종료 코드와 로그 확인", "no-show-worker 기동"])
+        exporters = [name for name in ("cadvisor", "node-exporter") if runtime.get(name) is False]
+        if runtime.get("api") and exporters:
+            return Diagnosis("exporter_down", f"{', '.join(exporters)} 중지 (api 서비스는 실행 중)", "높음", facts=facts + [f"실행 중이 아닌 exporter: {', '.join(exporters)}"], checks=["exporter 종료 코드와 로그 확인", "중지 exporter 기동"])
+    return Diagnosis(
+        "monitoring_unreachable",
+        "모니터링 서버(Prometheus) 조회 불가",
+        "낮음",
+        facts=[probe_fact],
+        missing=["모든 Prometheus 지표"],
+        checks=["Prometheus 컨테이너/서버 상태와 웹훅→Prometheus 네트워크 확인", "서비스 상태는 /health 와 서버에서 직접 확인"],
+    )
+
+
+def _classify_api_down(
+    ev: dict[str, float | None],
+    status: str,
+    running: Callable[[str], bool | None],
+    base_facts: Callable[[], list[str]],
+    missing_list: Callable[[], list[str]],
+) -> Diagnosis:
+    api_run, db_run = running("api"), running("db")
+    facts = base_facts()
+    if api_run is not None:
+        facts.append("api 컨테이너 " + ("실행 중" if api_run else "실행 중이 아님(cAdvisor 기준)"))
+    if db_run is False:
+        return Diagnosis(
+            "dependency_down",
+            "DB 컨테이너 중지가 원인으로 보이는 api 장애",
+            "높음" if api_run else "중간",
+            facts=facts + ["db 컨테이너 실행 중이 아님(cAdvisor 기준)"],
+            missing=missing_list(),
+            checks=["docker ps -a 로 db 컨테이너 종료 원인 확인", "docker logs --tail 100 <db 컨테이너>", "db 복구 후 api 응답 재확인"],
+        )
+    if api_run is False:
+        oom, restarts = ev.get("oom_15m") or 0, ev.get("restarts_15m") or 0
+        if oom > 0:
+            return Diagnosis(
+                "process_down", "api 가 메모리 부족(OOM)으로 강제 종료됨", "높음",
+                facts=facts + [f"최근 15분 OOM 이벤트 {oom:.0f}회"], missing=missing_list(),
+                checks=["docker inspect 로 OOMKilled 확인", "메모리 사용 추이와 컨테이너 메모리 제한 확인", "재시작 후 메모리 증가 패턴 관찰"],
+            )
+        if restarts >= 3:
+            return Diagnosis(
+                "process_down", "api 가 크래시 루프(반복 재시작) 중", "높음",
+                facts=facts + [f"최근 15분 재시작 {restarts:.0f}회"], missing=missing_list(),
+                checks=["docker logs --tail 200 <api 컨테이너> 에서 시작 직후 에러 확인", "최근 배포나 환경변수 변경 확인"],
+            )
+        return Diagnosis(
+            "process_down", "api 컨테이너가 중지되었거나 삭제됨", "중간",
+            facts=facts, missing=missing_list() + ["종료 원인(종료 코드/로그)"], checks=DOCKER_CHECKS,
+        )
+    if api_run is True:
+        uptime = ev.get("api_uptime")
+        if status == "read_timeout":
+            causes, cpu, mem = [], ev.get("api_cpu_pct"), ev.get("api_mem_ratio")
+            if cpu is not None and cpu >= 90:
+                causes.append(f"CPU 포화(api CPU {cpu:.0f}%)")
+            if mem is not None and mem >= 0.9:
+                causes.append(f"메모리 한계 근접({_pct(mem)})")
+            return Diagnosis(
+                "hang", "api 먹통 (프로세스는 살아 있으나 응답 없음)", "중간",
+                facts=facts + causes,
+                missing=missing_list() + ([] if causes else ["먹통 원인 후보(CPU/메모리는 정상 범위, 데드락·DB 풀 고갈 등은 로그 필요)"]),
+                checks=["docker logs --tail 100 <api 컨테이너> 에서 마지막 요청과 에러 확인", "DB 풀 사용률/DB 연결 수 확인", "응답이 계속 없으면 api 컨테이너 재시작(사람 판단)"],
+            )
+        if status in {"connect_error", "connect_timeout", "error"}:
+            if uptime is not None and uptime < SEEN_MAX_AGE:
+                return Diagnosis(
+                    "starting", "api 시작 중이거나 재시작 직후", "중간",
+                    facts=facts + [f"api 컨테이너 가동 {uptime:.0f}초"], missing=missing_list(),
+                    checks=["1~2분 뒤 /health 재확인", "계속 실패하면 docker logs --tail 100 <api 컨테이너>"],
+                )
+            return Diagnosis(
+                "network_path", "api 는 실행 중인데 /health 접속 실패 (포트/방화벽/네트워크 경로 문제 의심)", "낮음",
+                facts=facts, missing=missing_list(),
+                checks=["배포 서버 안에서 curl localhost:8000/health 확인", "게이트웨이/포트 매핑과 방화벽 확인"],
+            )
+        return Diagnosis(
+            "metrics_scrape_failed", "서비스 장애가 아니라 메트릭 수집만 실패한 것으로 보임", "낮음",
+            facts=facts, missing=missing_list(),
+            checks=["Prometheus Targets 화면에서 api 타깃 오류 메시지 확인", "api /metrics 직접 호출 확인"],
+        )
+    # cAdvisor 가 없어 컨테이너 상태를 모름: 탐침 결과로만 추정
+    guess = {
+        "read_timeout": ("hang", "api 먹통 의심 (컨테이너 상태 지표 없음)"),
+        "connect_error": ("process_down", "api 프로세스 중지 의심 (컨테이너 상태 지표 없음)"),
+        "connect_timeout": ("host_unreachable", "서버 도달 불가 의심 (컨테이너 상태 지표 없음)"),
+    }.get(status, ("unknown", "api 장애지만 유형을 구분할 근거 부족"))
+    return Diagnosis(guess[0], guess[1], "낮음", facts=facts, missing=missing_list(), checks=DOCKER_CHECKS)
+
+
 def _classify(ev: dict[str, float | None], probe: dict, prometheus_ok: bool = True, runtime: dict[str, bool] | None = None) -> Diagnosis:
     status = probe.get("status", "skipped")
     probe_fact = PROBE_TEXT.get(status, status)
 
     if not prometheus_ok:
-        if runtime is not None:
-            facts = [probe_fact, "배포 서버 Compose 상태를 SSH로 직접 확인"]
-            if runtime.get("api") is False:
-                return Diagnosis("process_down", "api 컨테이너가 중지되었거나 삭제됨", "높음", facts=facts + ["api 서비스 실행 중이 아님"], checks=DOCKER_CHECKS)
-            if runtime.get("api") and status == "read_timeout":
-                return Diagnosis("hang", "api 먹통 (프로세스는 살아 있으나 응답 없음)", "중간", facts=facts + ["api 서비스는 실행 중"], checks=["api 로그와 DB 연결 상태 확인", "응답이 계속 없으면 api 재시작"])
-            if runtime.get("db") is False or runtime.get("redis") is False:
-                down = [name for name in ("db", "redis") if runtime.get(name) is False]
-                return Diagnosis("dependency_down", f"{', '.join(down)} 서비스 중지", "높음", facts=facts + [f"실행 중이 아닌 서비스: {', '.join(down)}"], checks=["중지 서비스의 종료 코드와 로그 확인"])
-            if runtime.get("api") and runtime.get("no-show-worker") is False:
-                return Diagnosis("worker_down", "노쇼 워커가 중지됨 (api 는 정상)", "높음", facts=facts + ["no-show-worker 서비스 실행 중이 아님"], checks=["워커 종료 코드와 로그 확인", "no-show-worker 기동"])
-            exporters = [name for name in ("cadvisor", "node-exporter") if runtime.get(name) is False]
-            if runtime.get("api") and exporters:
-                return Diagnosis("exporter_down", f"{', '.join(exporters)} 중지 (api 서비스는 실행 중)", "높음", facts=facts + [f"실행 중이 아닌 exporter: {', '.join(exporters)}"], checks=["exporter 종료 코드와 로그 확인", "중지 exporter 기동"])
-        return Diagnosis(
-            "monitoring_unreachable",
-            "모니터링 서버(Prometheus) 조회 불가",
-            "낮음",
-            facts=[probe_fact],
-            missing=["모든 Prometheus 지표"],
-            checks=["Prometheus 컨테이너/서버 상태와 웹훅→Prometheus 네트워크 확인", "서비스 상태는 /health 와 서버에서 직접 확인"],
-        )
+        return _classify_without_prometheus(status, probe_fact, runtime)
 
     cadvisor_ok = ev.get("cadvisor_up") == 1
     node_ok = ev.get("node_up") == 1
@@ -224,75 +307,7 @@ def _classify(ev: dict[str, float | None], probe: dict, prometheus_ok: bool = Tr
 
     # 2) api 장애
     if api_down:
-        api_run, db_run = running("api"), running("db")
-        facts = base_facts()
-        if api_run is not None:
-            facts.append("api 컨테이너 " + ("실행 중" if api_run else "실행 중이 아님(cAdvisor 기준)"))
-        if db_run is False:
-            return Diagnosis(
-                "dependency_down",
-                "DB 컨테이너 중지가 원인으로 보이는 api 장애",
-                "높음" if api_run else "중간",
-                facts=facts + ["db 컨테이너 실행 중이 아님(cAdvisor 기준)"],
-                missing=missing_list(),
-                checks=["docker ps -a 로 db 컨테이너 종료 원인 확인", "docker logs --tail 100 <db 컨테이너>", "db 복구 후 api 응답 재확인"],
-            )
-        if api_run is False:
-            oom, restarts = ev.get("oom_15m") or 0, ev.get("restarts_15m") or 0
-            if oom > 0:
-                return Diagnosis(
-                    "process_down", "api 가 메모리 부족(OOM)으로 강제 종료됨", "높음",
-                    facts=facts + [f"최근 15분 OOM 이벤트 {oom:.0f}회"], missing=missing_list(),
-                    checks=["docker inspect 로 OOMKilled 확인", "메모리 사용 추이와 컨테이너 메모리 제한 확인", "재시작 후 메모리 증가 패턴 관찰"],
-                )
-            if restarts >= 3:
-                return Diagnosis(
-                    "process_down", "api 가 크래시 루프(반복 재시작) 중", "높음",
-                    facts=facts + [f"최근 15분 재시작 {restarts:.0f}회"], missing=missing_list(),
-                    checks=["docker logs --tail 200 <api 컨테이너> 에서 시작 직후 에러 확인", "최근 배포나 환경변수 변경 확인"],
-                )
-            return Diagnosis(
-                "process_down", "api 컨테이너가 중지되었거나 삭제됨", "중간",
-                facts=facts, missing=missing_list() + ["종료 원인(종료 코드/로그)"], checks=DOCKER_CHECKS,
-            )
-        if api_run is True:
-            uptime = ev.get("api_uptime")
-            if status == "read_timeout":
-                causes, cpu, mem = [], ev.get("api_cpu_pct"), ev.get("api_mem_ratio")
-                if cpu is not None and cpu >= 90:
-                    causes.append(f"CPU 포화(api CPU {cpu:.0f}%)")
-                if mem is not None and mem >= 0.9:
-                    causes.append(f"메모리 한계 근접({_pct(mem)})")
-                return Diagnosis(
-                    "hang", "api 먹통 (프로세스는 살아 있으나 응답 없음)", "중간",
-                    facts=facts + causes,
-                    missing=missing_list() + ([] if causes else ["먹통 원인 후보(CPU/메모리는 정상 범위, 데드락·DB 풀 고갈 등은 로그 필요)"]),
-                    checks=["docker logs --tail 100 <api 컨테이너> 에서 마지막 요청과 에러 확인", "DB 풀 사용률/DB 연결 수 확인", "응답이 계속 없으면 api 컨테이너 재시작(사람 판단)"],
-                )
-            if status in {"connect_error", "connect_timeout", "error"}:
-                if uptime is not None and uptime < SEEN_MAX_AGE:
-                    return Diagnosis(
-                        "starting", "api 시작 중이거나 재시작 직후", "중간",
-                        facts=facts + [f"api 컨테이너 가동 {uptime:.0f}초"], missing=missing_list(),
-                        checks=["1~2분 뒤 /health 재확인", "계속 실패하면 docker logs --tail 100 <api 컨테이너>"],
-                    )
-                return Diagnosis(
-                    "network_path", "api 는 실행 중인데 /health 접속 실패 (포트/방화벽/네트워크 경로 문제 의심)", "낮음",
-                    facts=facts, missing=missing_list(),
-                    checks=["배포 서버 안에서 curl localhost:8000/health 확인", "게이트웨이/포트 매핑과 방화벽 확인"],
-                )
-            return Diagnosis(
-                "metrics_scrape_failed", "서비스 장애가 아니라 메트릭 수집만 실패한 것으로 보임", "낮음",
-                facts=facts, missing=missing_list(),
-                checks=["Prometheus Targets 화면에서 api 타깃 오류 메시지 확인", "api /metrics 직접 호출 확인"],
-            )
-        # cAdvisor 가 없어 컨테이너 상태를 모름: 탐침 결과로만 추정
-        guess = {
-            "read_timeout": ("hang", "api 먹통 의심 (컨테이너 상태 지표 없음)"),
-            "connect_error": ("process_down", "api 프로세스 중지 의심 (컨테이너 상태 지표 없음)"),
-            "connect_timeout": ("host_unreachable", "서버 도달 불가 의심 (컨테이너 상태 지표 없음)"),
-        }.get(status, ("unknown", "api 장애지만 유형을 구분할 근거 부족"))
-        return Diagnosis(guess[0], guess[1], "낮음", facts=facts, missing=missing_list(), checks=DOCKER_CHECKS)
+        return _classify_api_down(ev, status, running, base_facts, missing_list)
 
     # 3) api 는 살아 있음: 의존성/자원/성능 점검
     facts = base_facts()

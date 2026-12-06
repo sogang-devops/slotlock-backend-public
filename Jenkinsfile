@@ -121,10 +121,19 @@ pipeline {
                     docker compose -p "$CI_PROJECT" --env-file .env $CI_FILES exec -T db \
                         psql -U slotlock -d slotlock -c "CREATE DATABASE slotlock_test" || true
 
+                    docker compose -p "$CI_PROJECT" --env-file .env $CI_FILES exec -T db \\
+                        psql -v ON_ERROR_STOP=1 -U slotlock -d slotlock -c "CREATE DATABASE slotlock_migration_test"
+
                     docker compose -p "$CI_PROJECT" --env-file .env $CI_FILES exec -T api sh -c '
-                        pip install --no-cache-dir python-dotenv &&
-                        TEST_DATABASE_URL="${DATABASE_URL%/slotlock}/slotlock_test" pytest -v
+                        pip install --no-cache-dir python-dotenv "coverage==7.6.10" &&
+                        printf "[run]\\nrelative_files = True\\ninclude = app/*,alembic/*\\n" > /tmp/slotlock-coveragerc &&
+                        export COVERAGE_RCFILE=/tmp/slotlock-coveragerc &&
+                        DATABASE_URL="${DATABASE_URL%/slotlock}/slotlock_migration_test" coverage run -m alembic upgrade head &&
+                        TEST_DATABASE_URL="${DATABASE_URL%/slotlock}/slotlock_test" coverage run --append -m pytest -v &&
+                        coverage xml -o /tmp/slotlock-coverage.xml
                     '
+                    docker compose -p "$CI_PROJECT" --env-file .env $CI_FILES cp \\
+                        api:/tmp/slotlock-coverage.xml .sonar-coverage.xml
                 '''
             }
         }
@@ -135,11 +144,40 @@ pipeline {
                 // pytest는 운영 이미지에 넣지 않고 CI 컨테이너 실행 때만 설치한다.
                 sh '''#!/bin/bash
                     set -euo pipefail
-                    docker run --rm --entrypoint sh "$AIOPS_IMAGE" -c '
-                        pip install --no-cache-dir "pytest==8.3.4"
-                        pytest -q
-                    '
+                    docker run --rm --entrypoint sh \\
+                        --mount "type=bind,source=$PWD/monitoring/aiops,target=/analysis/monitoring/aiops,readonly" \\
+                        --workdir /analysis "$AIOPS_IMAGE" -ec '
+                        pip install --no-cache-dir "pytest==8.3.4" "coverage==7.6.10" >&2
+                        printf "[run]\\nrelative_files = True\\ninclude = monitoring/aiops/*\\nomit = monitoring/aiops/test_*.py\\n" > /tmp/aiops-coveragerc
+                        export COVERAGE_RCFILE=/tmp/aiops-coveragerc COVERAGE_FILE=/tmp/.coverage
+                        export PYTHONDONTWRITEBYTECODE=1
+                        coverage run -m pytest -q -p no:cacheprovider monitoring/aiops >&2
+                        coverage xml -o /tmp/aiops-coverage.xml >&2
+                        cat /tmp/aiops-coverage.xml
+                    ' > .sonar-aiops-coverage.xml
                 '''
+            }
+        }
+
+        stage('SonarQube Analysis') {
+            steps {
+                script {
+                    def scannerHome = tool 'SonarScanner'
+                    withSonarQubeEnv('sonarqube') {
+                        withEnv(["SONAR_SCANNER_HOME=${scannerHome}"]) {
+                            sh '''
+                                "$SONAR_SCANNER_HOME/bin/sonar-scanner" \\
+                                    -Dsonar.projectKey=slotlock-backend-dev \\
+                                    -Dsonar.python.version=3.12 \\
+                                    -Dsonar.python.coverage.reportPaths=.sonar-coverage.xml,.sonar-aiops-coverage.xml \\
+                                    -Dsonar.sources=app,alembic,scripts,monitoring/aiops \\
+                                    -Dsonar.exclusions=monitoring/aiops/test_*.py \\
+                                    -Dsonar.tests=tests,monitoring/aiops \\
+                                    -Dsonar.test.inclusions=tests/**/*.py,monitoring/aiops/test_*.py
+                            '''
+                        }
+                    }
+                }
             }
         }
 
@@ -304,7 +342,7 @@ ENDSSH
         always {
             sh 'docker compose -p "$CI_PROJECT" $CI_FILES down -v || true'
             // Jenkins 서버 워크스페이스에 비밀값이 남지 않도록 .env 삭제
-            sh 'rm -f .env .aiops.env .ngrok.yml'
+            sh 'rm -f .env .aiops.env .ngrok.yml .sonar-coverage.xml .sonar-aiops-coverage.xml'
             sh 'docker image prune -f || true'
         }
         success {

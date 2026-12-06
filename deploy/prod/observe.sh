@@ -4,7 +4,7 @@
 #
 # 롤백 기준 (하나라도 해당하면 실패)
 #  - edge를 거친 /health가 3번 연속 실패
-#  - 활성 색 api·web·gateway·no-show-worker 중 하나가 멈추거나 재시작됨
+#  - 활성 색 api·web·gateway·no-show-worker·end-reminder-worker 중 하나가 멈추거나 재시작됨
 #  - edge 접근 로그 기준 5xx 비율이 1% 초과 (요청이 MIN_REQUESTS건 이상일 때만 판단)
 # 실패 시 롤백은 호출한 쪽(Jenkins)이 rollback.sh로 한다.
 set -euo pipefail
@@ -28,7 +28,7 @@ fi
 url=$(edge_url)
 edge_id=$(project_containers "$EDGE_PROJECT" edge)
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-services=(api web gateway no-show-worker)
+services=(api web gateway no-show-worker end-reminder-worker)
 declare -A restarts0
 for service in "${services[@]}"; do
     restarts0[$service]=$(container_restarts "$color" "$service")
